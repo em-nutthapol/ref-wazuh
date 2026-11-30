@@ -57,7 +57,7 @@ All notable changes to this project will be documented in this file.
 - Fixed active responses acting on source IPs written in non-standard notation. ([#41935](https://github.com/wazuh/wazuh/pull/41935))
 - Fixed active responses on AIX and Windows blocking or unblocking more addresses than the source IP. ([#41935](https://github.com/wazuh/wazuh/pull/41935))
 - Fixed a stack buffer overflow in the Windows agent when reading `snort-full` logs. ([#41943](https://github.com/wazuh/wazuh/pull/41943))
-- Fixed one-byte buffer overflows in whodata, logcollector and FIM config parsing. ([#XXXXX](https://github.com/wazuh/wazuh/pull/XXXXX))
+- Fixed one-byte buffer overflows in whodata, logcollector and FIM config parsing. ([#41960](https://github.com/wazuh/wazuh/pull/41960))
 
 ### RESTful API
 
