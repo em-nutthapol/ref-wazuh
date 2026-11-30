@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
 - Fixed the vulnerability scanner treating Windows, macOS (pkg, macports) and Snap package versions made only of numbers and dots as different when they differ only in trailing zeros, such as Firefox `157.0` against `157.0.0`. Such packages were reported as vulnerable to CVEs fixed in their installed version, and missed when they matched an affected version or range limit written with a different number of zeros. ([#41912](https://github.com/wazuh/wazuh/pull/41912))
 - Fixed the `gcp-bucket` and Azure Storage integrations loading each blob whole into memory. ([#41884](https://github.com/wazuh/wazuh/pull/41884))
 - Fixed `wazuh-logcollector` sending a log without its `<out_format>` when the formatted log was too long. The log is now cut to fit, and the rest of the format is kept. ([#41938](https://github.com/wazuh/wazuh/pull/41938))
+- Fixed the inventory indices losing part of an agent's inventory when the cluster node serving it had a matching wazuh-db but an incomplete local mirror, for example after the agent changed nodes. The node no longer reduces the index to its mirror: it asks the agent for its full inventory instead. ([#41973](https://github.com/wazuh/wazuh/pull/41973))
 
 #### Changed
 
