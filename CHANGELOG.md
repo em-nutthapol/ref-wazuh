@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
 
 #### Fixed
 
+- Fixed `wazuh-logcollector` stopping the collection of every source, including `journald`, when a monitored path became a FIFO that nobody wrote to, and then losing its first line and logging `Ftell function failed` on every file check. FIFOs and devices at a monitored path are now rejected with a warning, and the path is read again once a regular file returns.
 - Fixed rootcheck counting a port as a failed listing, and warning `<n> port listing commands failed during the port check.`, when its socket closed before `ss` listed it and no other socket of its protocol was open. An empty `ss` listing now counts as failed only while the port is still in use. ([#41916](https://github.com/wazuh/wazuh/pull/41916))
 
 ### Ruleset
