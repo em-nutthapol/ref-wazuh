@@ -112,7 +112,7 @@ help()
 {
     # Help message
     echo ""
-    echo "Usage: $0 [-j] {start|stop|restart|status|enable|disable|info [-v -r -t]}";
+    echo "Usage: $0 [-j] {start|stop|restart|check|status|enable|disable|info [-v -r -t]}";
     echo ""
     echo "    -j    Use JSON output."
     exit 1;
@@ -655,6 +655,12 @@ reload)
         fi
     fi
     restart_service
+    ;;
+check)
+    # With .restart, a failing test does not mark as failed a daemon that keeps running
+    touch ${DIR}/var/run/.restart
+    testconfig
+    rm -f ${DIR}/var/run/.restart
     ;;
 status)
     lock
