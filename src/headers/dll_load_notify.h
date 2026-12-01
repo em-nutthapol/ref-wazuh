@@ -69,5 +69,14 @@ typedef NTSTATUS (NTAPI *_LdrUnregisterDllNotification)(
  */
 void enable_dll_verification();
 
+/**
+ * @brief Tell the signature verification of loaded modules that the process is stopping.
+ *
+ * While the agent stops, or the system shuts down, the Cryptographic Services may already be unavailable. From then on,
+ * a module whose signature cannot be verified for that reason is only logged at debug level and never stops the
+ * process.
+ */
+void dll_verification_notify_stopping(void);
+
 #endif // WIN32
 #endif // _DLL_LOAD_NOTIFY_H

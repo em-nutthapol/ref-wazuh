@@ -80,3 +80,62 @@ DWORD wrap_GetModuleFileNameW(__UNUSED_PARAM(HMODULE hModule), LPWSTR lpFilename
     }
     return length;
 }
+
+// The file hash is not relevant for the tests, so it always succeeds with a fixed-size hash.
+BOOL wrap_CryptCATAdminCalcHashFromFileHandle(__UNUSED_PARAM(HANDLE hFile),
+                                              DWORD *pcbHash,
+                                              BYTE *pbHash,
+                                              __UNUSED_PARAM(DWORD dwFlags)) {
+    const DWORD hash_size = 20;
+
+    if (pbHash) {
+        memset(pbHash, 0xAB, hash_size);
+    }
+    *pcbHash = hash_size;
+    return TRUE;
+}
+
+BOOL wrap_CryptCATAdminAcquireContext(HCATADMIN *phCatAdmin,
+                                      __UNUSED_PARAM(const GUID *pgSubsystem),
+                                      __UNUSED_PARAM(DWORD dwFlags)) {
+    DWORD error = mock_type(DWORD);
+
+    if (ERROR_SUCCESS != error) {
+        SetLastError(error);
+        return FALSE;
+    }
+    *phCatAdmin = (HCATADMIN)0x3;
+    return TRUE;
+}
+
+HCATINFO wrap_CryptCATAdminEnumCatalogFromHash(__UNUSED_PARAM(HCATADMIN hCatAdmin),
+                                               __UNUSED_PARAM(BYTE *pbHash),
+                                               __UNUSED_PARAM(DWORD cbHash),
+                                               __UNUSED_PARAM(DWORD dwFlags),
+                                               __UNUSED_PARAM(HCATINFO *phPrevCatInfo)) {
+    DWORD error = mock_type(DWORD);
+
+    if (ERROR_SUCCESS != error) {
+        SetLastError(error);
+        return NULL;
+    }
+    return (HCATINFO)0x4;
+}
+
+BOOL wrap_CryptCATAdminReleaseCatalogContext(__UNUSED_PARAM(HCATADMIN hCatAdmin),
+                                             __UNUSED_PARAM(HCATINFO hCatInfo),
+                                             __UNUSED_PARAM(DWORD dwFlags)) {
+    return TRUE;
+}
+
+BOOL wrap_CryptCATAdminReleaseContext(__UNUSED_PARAM(HCATADMIN hCatAdmin), __UNUSED_PARAM(DWORD dwFlags)) {
+    return TRUE;
+}
+
+void expect_CryptCATAdminAcquireContext_call(DWORD error) {
+    will_return(wrap_CryptCATAdminAcquireContext, error);
+}
+
+void expect_CryptCATAdminEnumCatalogFromHash_call(DWORD error) {
+    will_return(wrap_CryptCATAdminEnumCatalogFromHash, error);
+}

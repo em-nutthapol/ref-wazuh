@@ -14,6 +14,7 @@
 #include "os_win.h"
 #include <winsvc.h>
 #include "syscheckd/src/db/include/db.h"
+#include "dll_load_notify.h"
 #ifndef ARGV0
 #define ARGV0 "wazuh-agent"
 #endif
@@ -254,7 +255,18 @@ VOID WINAPI OssecServiceCtrlHandler(DWORD dwOpcode)
 {
     if (ossecServiceStatusHandle) {
         switch (dwOpcode) {
+#ifdef OSSECHIDS
+            case SERVICE_CONTROL_SHUTDOWN:
+                // The system is shutting down. The agent keeps the previous behavior and is terminated by the system,
+                // but other services such as the Cryptographic Services stop from now on, so the signature checks of
+                // modules loaded meanwhile cannot be completed and must not be reported as tampering.
+                dll_verification_notify_stopping();
+                break;
+#endif
             case SERVICE_CONTROL_STOP:
+#ifdef OSSECHIDS
+                dll_verification_notify_stopping();
+#endif
                 ossecServiceStatus.dwWin32ExitCode          = 0;
                 ossecServiceStatus.dwCheckPoint             = 0;
                 ossecServiceStatus.dwWaitHint               = 0;
@@ -308,7 +320,11 @@ void WINAPI OssecServiceStart (__attribute__((unused)) DWORD argc, __attribute__
 {
     ossecServiceStatus.dwServiceType            = SERVICE_WIN32;
     ossecServiceStatus.dwCurrentState           = SERVICE_START_PENDING;
+#ifdef OSSECHIDS
+    ossecServiceStatus.dwControlsAccepted       = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
+#else
     ossecServiceStatus.dwControlsAccepted       = SERVICE_ACCEPT_STOP;
+#endif
     ossecServiceStatus.dwWin32ExitCode          = 0;
     ossecServiceStatus.dwServiceSpecificExitCode = 0;
     ossecServiceStatus.dwCheckPoint             = 0;
