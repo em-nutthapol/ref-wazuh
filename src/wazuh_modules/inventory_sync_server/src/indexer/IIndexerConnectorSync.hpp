@@ -108,10 +108,12 @@ namespace invsync::indexer
         /// @brief Whether at least one configured host currently answers healthy.
         virtual bool isAvailable() const = 0;
 
-        /// @brief Stages an index (upsert) operation into the connector's bulk buffer.
+        /// @brief Stages an upsert into the connector's bulk buffer: the body replaces the stored document,
+        ///        whose user annotation is kept.
         virtual void bulkIndex(std::string_view id, std::string_view index, std::string_view data) = 0;
 
-        /// @brief Same, with an explicit document version (external_gte versioning).
+        /// @brief Same, with an explicit document version (external_gte versioning): an older version changes
+        ///        nothing, the annotation included.
         virtual void
         bulkIndex(std::string_view id, std::string_view index, std::string_view data, std::string_view version) = 0;
 
