@@ -274,6 +274,13 @@ static int teardown_max_fps(void **state) {
     return 0;
 }
 
+#ifndef TEST_WINAGENT
+static int teardown_fim_shutdown(void **state) {
+    is_fim_shutdown = false;
+    return 0;
+}
+#endif
+
 #ifdef TEST_WINAGENT
 
 static int setup_hash(void **state) {
@@ -1095,6 +1102,18 @@ void test_send_sync_state_without_max_eps(void **state) {
     fim_send_sync_state("fim_file", event);
 }
 
+#ifndef TEST_WINAGENT
+void test_send_sync_state_shutdown(void **state) {
+    char *event = "{\"data\":\"random_string\"}";
+
+    syscheck.sync_max_eps = 1;
+    is_fim_shutdown = true;
+
+    /* No send, no debug line and no pacing sleep: any wrapped call here fails the test */
+    fim_send_sync_state("fim_file", event);
+}
+#endif
+
 void test_fim_db_remove_validated_path(void **state){
 
     char* path = "path";
@@ -1212,6 +1231,9 @@ int main(void) {
 #endif
         cmocka_unit_test(test_send_sync_state),
         cmocka_unit_test(test_send_sync_state_without_max_eps),
+#ifndef TEST_WINAGENT
+        cmocka_unit_test_teardown(test_send_sync_state_shutdown, teardown_fim_shutdown),
+#endif
     };
 
     return cmocka_run_group_tests(tests, setup_group, teardown_group);
