@@ -73,10 +73,11 @@ on:
       # packages/macos/package_files/build.sh:41 does not pass.
       - "!src/selinux/**"
       # install.sh reads the templates, internal options and wpk_root.pem from etc/ (src/init/inst-functions.sh
-      # InstallCommon/InstallAgent, src/init/gen_wazuh.sh); the three files below are read only for a manager
+      # InstallCommon/InstallAgent, src/init/gen_wazuh.sh); the files below are read only for a manager
       # (inst-functions.sh:901-905, 1282-1285, 1703-1707).
       - "etc/**"
-      - "!etc/wazuh-manager.conf"
+      - "!etc/wazuh-manager.yml"
+      - "!etc/templates/config/generic/manager/**"
       - "!etc/wazuh-manager-internal-options.conf"
       - "!etc/agent.conf"
       # SCA policies and wodles the package installs (packages/macos/package_files/build.sh:78-84,
