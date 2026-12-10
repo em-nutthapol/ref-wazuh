@@ -172,7 +172,8 @@ public:
     /**
      * @brief Number of consecutive sync cycles that left an IOC type without fresh data.
      *
-     * In memory only: it starts at 0 with the process and is not part of the status snapshot.
+     * In memory only: it starts at 0 with the process and is not part of the status snapshot. It takes the
+     * sync lock, so it must not be called from the sync thread.
      *
      * @param type IOC type (e.g., url_domain)
      * @return The count, or 0 if the type is not synchronized

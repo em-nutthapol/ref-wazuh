@@ -871,6 +871,23 @@ INSTANTIATE_TEST_SUITE_P(
                             EXPECT_CALL(c.kvdb, remove(StartsWith("iocsync_"))).Times(1);
                         },
                         1},
+        EscalationCase {"StopDuringIocIndexCheck",
+                        "oldhash",
+                        TWO_REMOTE_1,
+                        TWO_REMOTE_2,
+                        2,
+                        [](CauseContext& c)
+                        {
+                            EXPECT_CALL(c.indexer, isConsumerReadyForSync(_)).WillOnce(Return(true));
+                            EXPECT_CALL(c.indexer, existsIocDataIndex())
+                                .WillOnce(
+                                    [&sync = c.sync]()
+                                    {
+                                        sync.requestShutdown();
+                                        return false;
+                                    });
+                        },
+                        1},
         EscalationCase {"StopDuringHashRead",
                         "oldhash",
                         TWO_REMOTE_1,

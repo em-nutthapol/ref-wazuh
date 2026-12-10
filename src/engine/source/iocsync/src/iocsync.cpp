@@ -582,6 +582,12 @@ bool IocSync::countTypeFailure(SyncedIOCDatabase& dbState,
 
 void IocSync::countCycleFailure(std::string_view error)
 {
+    // A cycle cut short by a stop did not fail
+    if (m_shutdownRequested.load(std::memory_order_relaxed))
+    {
+        return;
+    }
+
     std::string escalated;
     for (auto& dbState : m_databasesState)
     {
