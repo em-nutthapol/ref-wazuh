@@ -40,10 +40,11 @@ namespace jwt_profile::v1
     class VerifyResult final
     {
     public:
-        static VerifyResult success(CanonicalAgentId agent) noexcept
+        static VerifyResult success(CanonicalAgentId agent, std::uint64_t instance = 0) noexcept
         {
             VerifyResult r;
             r.m_agent = std::move(agent);
+            r.m_instance = instance;
             return r;
         }
         static VerifyResult failure(VerifyError error) noexcept
@@ -62,6 +63,11 @@ namespace jwt_profile::v1
         {
             return *m_agent;
         }
+        /// The token's `iid` as a number; 0 when the token carries none. Only meaningful when ok().
+        std::uint64_t instance() const noexcept
+        {
+            return m_instance;
+        }
         VerifyError error() const noexcept
         {
             return m_error;
@@ -69,6 +75,7 @@ namespace jwt_profile::v1
 
     private:
         std::optional<CanonicalAgentId> m_agent;
+        std::uint64_t m_instance {0};
         VerifyError m_error {VerifyError::None};
     };
 
@@ -120,16 +127,22 @@ namespace jwt_profile::v1
             hKid = 1,
             hTyp = 2
         };
-        static constexpr std::array<JsonField, 6> kPayloadFields {
-            {{"exp", true}, {"iat", true}, {"iss", false}, {"jti", false}, {"nbf", true}, {"sub", false}}};
+        static constexpr std::array<JsonField, 7> kPayloadFields {{{"exp", true},
+                                                                   {"iat", true},
+                                                                   {"iid", false, true},
+                                                                   {"iss", false},
+                                                                   {"jti", false},
+                                                                   {"nbf", true},
+                                                                   {"sub", false}}};
         enum PayloadIndex : std::size_t
         {
             pExp = 0,
             pIat = 1,
-            pIss = 2,
-            pJti = 3,
-            pNbf = 4,
-            pSub = 5
+            pIid = 2,
+            pIss = 3,
+            pJti = 4,
+            pNbf = 5,
+            pSub = 6
         };
 
         struct Parsed
@@ -181,8 +194,8 @@ namespace jwt_profile::v1
             }
             // Exact claim set and types.
             const auto payloadJson = base64UrlDecodeCanonical(parsed.parts.payload64);
-            StrictJsonObject<6> claims;
-            if (!payloadJson || !StrictJsonObject<6>::parse(kPayloadFields, *payloadJson, claims))
+            StrictJsonObject<7> claims;
+            if (!payloadJson || !StrictJsonObject<7>::parse(kPayloadFields, *payloadJson, claims))
             {
                 return VerifyResult::failure(VerifyError::InvalidToken);
             }
@@ -209,7 +222,23 @@ namespace jwt_profile::v1
                 return VerifyResult::failure(VerifyError::InvalidToken);
             }
 
-            return VerifyResult::success(agent);
+            // iid: optional; when present, 11 canonical chars for 8 bytes, read big-endian.
+            std::uint64_t instance {0};
+            if (claims.has(pIid))
+            {
+                const std::string_view iid = claims.str(pIid);
+                if (!isCanonicalBase64UrlOf(iid, kInstanceBytes))
+                {
+                    return VerifyResult::failure(VerifyError::InvalidToken);
+                }
+                const auto bytes = base64UrlDecodeCanonical(iid);
+                for (const unsigned char byte : *bytes)
+                {
+                    instance = (instance << 8) | byte;
+                }
+            }
+
+            return VerifyResult::success(agent, instance);
         }
     };
 } // namespace jwt_profile::v1

@@ -14,7 +14,7 @@
 /// Emits `wazuh-agent+jwt` tokens (issue #38582, profile in jwtProfileV1.hpp). Typed API: it takes an
 /// agent id, a key and a clock reading and always produces exactly the profile -- no claim map, no
 /// algorithm choice, nothing an unwary caller could widen. Serialisation is by hand (the profile is
-/// six fixed claims), compact and alphabetically ordered, which is byte-identical to what a
+/// six fixed claims plus the optional `iid`), compact and alphabetically ordered, which is byte-identical to what a
 /// nlohmann-backed jwt-cpp builder emits (pinned by jwtCppSpike_test.cpp).
 
 #pragma once
@@ -42,14 +42,17 @@ namespace jwt_profile::v1
         /// @brief Signs one token for `agentId` with `key` as of `now`.
         /// @param jtiOverride Test/vector hook only: a canonical 22-char `jti` to use instead of a
         ///        fresh CSPRNG one. Production callers leave it empty.
+        /// @param instance The signing process's `iid` (see randomInstance()); empty omits the claim.
         /// @return The compact JWS, or nullopt if the key is not 32 bytes, `now` is before the epoch,
-        ///         the override is not a canonical jti, or the CSPRNG / HMAC failed. Never a weaker token.
+        ///         the override is not a canonical jti, `instance` is not a canonical iid, or the
+        ///         CSPRNG / HMAC failed. Never a weaker token.
         static std::optional<std::string> sign(const CanonicalAgentId& agentId,
                                                const SecureBytes& key,
                                                std::chrono::system_clock::time_point now,
-                                               std::string_view jtiOverride = {})
+                                               std::string_view jtiOverride = {},
+                                               std::string_view instance = {})
         {
-            if (key.size() != kKeyBytes)
+            if (key.size() != kKeyBytes || (!instance.empty() && !isCanonicalInstance(instance)))
             {
                 return std::nullopt;
             }
@@ -81,7 +84,7 @@ namespace jwt_profile::v1
 
             std::string signingInput = base64UrlEncode(headerJson(agentId));
             signingInput += '.';
-            signingInput += base64UrlEncode(payloadJson(agentId, iat, jti));
+            signingInput += base64UrlEncode(payloadJson(agentId, iat, jti, instance));
 
             HmacSha256Digest mac {};
             if (!hmacSha256(key, signingInput, mac))
@@ -106,13 +109,23 @@ namespace jwt_profile::v1
             return out;
         }
 
-        /// Exact payload text: the six claims, alphabetically, `nbf == iat`, `exp == iat + 60`.
-        static std::string payloadJson(const CanonicalAgentId& agentId, std::int64_t iat, std::string_view jti)
+        /// Exact payload text: the six claims and `iid` when `instance` is not empty, alphabetically,
+        /// `nbf == iat`, `exp == iat + 60`.
+        static std::string payloadJson(const CanonicalAgentId& agentId,
+                                       std::int64_t iat,
+                                       std::string_view jti,
+                                       std::string_view instance = {})
         {
             std::string out = R"({"exp":)";
             out += std::to_string(iat + kLifetimeSec);
             out += R"(,"iat":)";
             out += std::to_string(iat);
+            if (!instance.empty())
+            {
+                out += R"(,"iid":")";
+                out += instance;
+                out += '"';
+            }
             out += R"(,"iss":")";
             out += kIssuerPrefix;
             out += agentId.text();
@@ -136,6 +149,24 @@ namespace jwt_profile::v1
                 return std::nullopt;
             }
             return base64UrlEncode(bytes.data(), bytes.size());
+        }
+
+        /// 8 bytes from RAND_bytes as 11 canonical base64url chars, drawn once per signing process;
+        /// nullopt if the CSPRNG fails.
+        static std::optional<std::string> randomInstance()
+        {
+            std::array<unsigned char, kInstanceBytes> bytes {};
+            if (RAND_bytes(bytes.data(), static_cast<int>(bytes.size())) != 1)
+            {
+                return std::nullopt;
+            }
+            return base64UrlEncode(bytes.data(), bytes.size());
+        }
+
+        /// 11 chars of base64url that decode to exactly 8 bytes (trailing bits zero).
+        static bool isCanonicalInstance(std::string_view instance) noexcept
+        {
+            return instance.size() == kInstanceChars && isCanonicalBase64UrlOf(instance, kInstanceBytes);
         }
 
         /// 22 chars of base64url that decode to exactly 16 bytes (trailing bits zero).

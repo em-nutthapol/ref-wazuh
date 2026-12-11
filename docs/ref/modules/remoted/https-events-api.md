@@ -193,14 +193,16 @@ Authorization: Bearer <JWS compact serialization>
 The token is a JSON Web Signature ([RFC 7515](https://www.rfc-editor.org/rfc/rfc7515)) in compact
 form — `base64url(header) "." base64url(claims) "." base64url(signature)`, base64url **without
 padding** — following the closed profile **`wazuh-agent+jwt`**. "Closed" means nothing is negotiable:
-a token is either exactly this profile or it is rejected.
+a token is either exactly this profile or it is rejected. The only member that may be absent is the
+`iid` claim.
 
 | Part | Value |
 | --- | --- |
 | JOSE header | exactly `{"alg":"HS256","kid":"<agent-id>","typ":"wazuh-agent+jwt"}` — no other member, `kid` in the canonical zero-padded form of the agent id (`001`, not `1`) |
-| Claims | exactly six: `exp`, `iat`, `iss` (`wazuh-agent/<agent-id>`), `jti`, `nbf` (= `iat`), `sub` (= `<agent-id>`). No `aud`: the `typ` fixes the domain of the token, and a fixed audience value would add nothing an operator could vary |
+| Claims | exactly six, plus the optional `iid`: `exp`, `iat`, `iss` (`wazuh-agent/<agent-id>`), `jti`, `nbf` (= `iat`), `sub` (= `<agent-id>`). No `aud`: the `typ` fixes the domain of the token, and a fixed audience value would add nothing an operator could vary |
 | `iat`/`nbf`/`exp` | UNIX seconds, integers; the agent always emits `exp - iat` = 60 s, and the verifier accepts `0 < exp - iat <= 60` with `nbf = iat`. A token is accepted while `iat <= now + jwt_clock_skew`, `now <= exp + jwt_clock_skew` and `now - iat <= jwt_max_age + jwt_clock_skew` ([`remoted.jwt_max_age`](configuration.md#remotedjwt_max_age) 60 s, [`remoted.jwt_clock_skew`](configuration.md#remotedjwt_clock_skew) 30 s by default). Because `exp` is at most `iat + 60`, raising `jwt_max_age` above 60 s does not widen the window; only `jwt_clock_skew` does |
 | `jti` | 16 CSPRNG bytes, base64url (22 chars), fresh for every request — the agent never reuses a token, and the manager keeps no replay store (see below) |
+| `iid` | optional: 8 CSPRNG bytes, base64url (11 chars), drawn once when the agent process starts and repeated in every token it signs. Kept in memory only, never written to disk. It identifies the running agent, not the endpoint, and it is not a credential — see [One key on more than one endpoint](#one-key-on-more-than-one-endpoint). The 5.0 agent always sends it; a token without it is accepted |
 | Signature | HMAC-SHA256 over `base64url(header) "." base64url(claims)` with the **32-byte key obtained by hex-decoding the 64-character `client.keys` secret** — never the ASCII text of the secret. The key is never transmitted |
 | Size | the whole token is at most 4096 bytes; it is parsed only after that bound holds |
 
@@ -213,7 +215,7 @@ naming the `client.keys` line; the operator has to re-enroll that agent. A remov
 Verification is fail-closed and happens in a fixed order: size and compact grammar → exact header →
 key lookup by `kid` (and the [registered address](#registered-address-ip-column) check) → signature →
 exact claim set and types → identity (`sub` and `iss` must name the `kid` agent) → time rules →
-`jti` shape. A duplicate JSON member, a non-canonical base64url spelling, a padded segment, a
+`jti` shape → `iid` shape, when present. A duplicate JSON member, a non-canonical base64url spelling, a padded segment, a
 string where an integer is expected or any extra member anywhere is an invalid token. The JSON text of
 both segments is **ASCII** — every value the profile carries is — so any non-ASCII byte (a UTF-8
 sequence, a BOM) is an invalid token as well; the parser is bounded by the segment's length and never
@@ -234,6 +236,34 @@ The same shared implementation (`src/shared_modules/utils/jwt/`) signs on the ag
 the manager; the Go benchmark simulator and the Python tools reproduce it with their standard
 libraries only, and all of them are pinned to the same frozen test vectors
 (`tools/manager_benchmark/tool_simulator/internal/wire/testdata/jwt_vectors.json`).
+
+### One key on more than one endpoint
+
+An endpoint cloned or restored with its `client.keys` holds a valid credential, so the manager serves
+its requests: the channel is stateless and every request is authenticated on its own. The clones then
+report as one agent, and their events and inventory are stored under one agent id.
+
+The manager detects it with the `iid` claim. After a token verifies, the middleware records its `iid`
+in the agent's entry of the in-memory `client.keys` table, which keeps the last four values seen for
+that agent. An agent that restarts brings a value never seen before, and the previous one does not
+come back. Two running agents alternate, so a value that is not the latest one keeps returning. On the
+third return inside 300 seconds remoted logs, collapsed on the usual 90-second window:
+
+```text
+WARNING: Agent key in use by more than one running agent: N detection(s) <period>, most recently agent '001' (last request from '<address>'). Its requests alternate between agent instances, so more than one endpoint holds this agent's client.keys entry (a cloned or restored endpoint), and their data is stored under one agent. Remove client.keys from the duplicates and enroll them again.
+```
+
+The requests are still served: both endpoints hold the same credential and nothing tells the manager
+which one was enrolled. Limits of the detection:
+
+- The table is per `remoted` process. In a cluster each node sees only the requests it receives: behind
+  a load balancer every node receives requests of every clone and each one reports it, but two clones
+  that each talk to a different node only are not detected.
+- A token without `iid` (a tool or a simulator that does not send it) is not tracked.
+- The state of an agent is dropped when its key changes in `client.keys` and when `remoted` restarts.
+- An attacker who holds a stolen key can copy the `iid` of the legitimate agent's tokens only by reading
+  them, which TLS prevents; choosing its own makes the alternation visible. The claim is a detection
+  aid for operator mistakes, not a defense against a stolen key.
 
 ### Registered address (`ip` column)
 

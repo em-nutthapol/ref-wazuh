@@ -17,6 +17,7 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unistd.h>
 #include <vector>
 
@@ -158,6 +159,76 @@ namespace
             return middleware.authenticate("1", bearer("001"), peerIp, kNow);
         }
     };
+
+    // --- agent instance --------------------------------------------------------------------------
+
+    // Knows agent 001 with kKeyHex and remembers what the middleware records.
+    class RecordingKeystore final : public IAgentKeystore
+    {
+    public:
+        std::optional<AgentLookup> lookup(AgentId agentId, std::string_view) const override
+        {
+            if (agentId != 1)
+            {
+                return std::nullopt;
+            }
+            const auto key = keyFromHex(kKeyHex);
+            return AgentLookup {std::vector<std::uint8_t>(key.data(), key.data() + key.size()), true};
+        }
+
+        bool recordInstance(AgentId agentId, std::uint64_t instance, std::int64_t nowSec) override
+        {
+            recorded.emplace_back(agentId, instance, nowSec);
+            return true; // every request reports a shared key: the request must still be served
+        }
+
+        std::vector<std::tuple<AgentId, std::uint64_t, std::int64_t>> recorded;
+    };
+
+    std::string bearerWithInstance(std::string_view instance, const std::string& keyHex = kKeyHex)
+    {
+        const auto token = jwt1::JwtRequestTokenSigner::sign(
+            *jwt1::CanonicalAgentId::parse("001"), keyFromHex(keyHex), at(kNow), {}, instance);
+        EXPECT_TRUE(token);
+        return "Bearer " + (token ? *token : std::string {});
+    }
+
+    TEST(MiddlewareInstance, TheVerifiedInstanceIsRecordedAndTheRequestIsServed)
+    {
+        const auto keystore = std::make_shared<RecordingKeystore>();
+        const AuthMiddleware middleware {AuthConfig {}, keystore};
+
+        const auto result = middleware.authenticate("1", bearerWithInstance("AAECAwQFBgc"), kPeerIp, kNow);
+        EXPECT_TRUE(std::holds_alternative<VerifiedAgent>(result)) << toString(errorOf(result));
+        ASSERT_EQ(keystore->recorded.size(), 1u);
+        EXPECT_EQ(keystore->recorded.front(), std::make_tuple(AgentId {1}, 0x0001020304050607ull, kNow));
+    }
+
+    TEST(MiddlewareInstance, NothingIsRecordedWithoutTheClaimOrForARejectedToken)
+    {
+        const auto keystore = std::make_shared<RecordingKeystore>();
+        const AuthMiddleware middleware {AuthConfig {}, keystore};
+
+        EXPECT_TRUE(std::holds_alternative<VerifiedAgent>(middleware.authenticate("1", bearer("001"), kPeerIp, kNow)));
+        EXPECT_EQ(errorOf(middleware.authenticate("1", bearerWithInstance("AAECAwQFBgc", kOtherKeyHex), kPeerIp, kNow)),
+                  AuthError::InvalidSignature);
+        EXPECT_TRUE(keystore->recorded.empty());
+    }
+
+    // The whole path against the real Keystore: two instances alternating are detected by the
+    // table (the fifth request is the third return) and every request is still authenticated.
+    TEST(MiddlewareInstance, AlternatingInstancesReachTheKeystoreTableAndStayAuthenticated)
+    {
+        Fixture f;
+        const char* instances[] = {"AAECAwQFBgc", "CAkKCwwNDg8"};
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto result = f.run("1", bearerWithInstance(instances[i % 2]));
+            EXPECT_TRUE(std::holds_alternative<VerifiedAgent>(result)) << i << ": " << toString(errorOf(result));
+        }
+        // The middleware recorded the four above: recording the next return by hand reports it.
+        EXPECT_TRUE(f.keyStore->recordInstance(1, 0x0001020304050607ull, kNow));
+    }
 
     // --- ip column -------------------------------------------------------------------------------
 

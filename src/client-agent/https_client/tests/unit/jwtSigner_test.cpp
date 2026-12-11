@@ -48,7 +48,28 @@ TEST(JwtSignerTest, ProducesTheTwoContractHeadersWithAVerifiableBearer)
     EXPECT_EQ(1700000000, decoded->claims.at("nbf"));
     EXPECT_EQ(1700000060, decoded->claims.at("exp"));
     EXPECT_EQ(22u, decoded->claims.at("jti").get<std::string>().size());
-    EXPECT_EQ(6u, decoded->claims.size()); // exactly the profile's six, no aud
+    EXPECT_EQ(11u, decoded->claims.at("iid").get<std::string>().size());
+    EXPECT_EQ(7u, decoded->claims.size()); // the profile's six plus iid, no aud
+}
+
+TEST(JwtSignerTest, TheInstanceIdIsOnePerSignerAndTheSameInEveryToken)
+{
+    const ConfigKeyProvider provider {testAgentKeyHex()};
+    const JwtSigner signer {"001", provider};
+    const JwtSigner other {"001", provider};
+
+    const auto iidOf = [](const JwtSigner & s, std::time_t timestamp)
+    {
+        const auto headers = s.sign(timestamp);
+        EXPECT_TRUE(headers.has_value());
+        const auto decoded = decodeBearer(headers->authorization, testAgentKeyHex());
+        EXPECT_TRUE(decoded.has_value());
+        return decoded->claims.at("iid").get<std::string>();
+    };
+
+    const auto first = iidOf(signer, 1700000000);
+    EXPECT_EQ(first, iidOf(signer, 1700000010));
+    EXPECT_NE(first, iidOf(other, 1700000000));
 }
 
 TEST(JwtSignerTest, MatchesTheFrozenVectorExceptForTheRandomJti)
@@ -70,6 +91,7 @@ TEST(JwtSignerTest, MatchesTheFrozenVectorExceptForTheRandomJti)
     EXPECT_TRUE(decoded->signatureValid);
     auto claims = decoded->claims;
     claims.erase("jti");
+    claims.erase("iid");
     auto expected = nlohmann::json::parse(std::string(tv::kPayloadJson));
     expected.erase("jti");
     EXPECT_EQ(expected, claims);

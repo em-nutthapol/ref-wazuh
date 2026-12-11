@@ -199,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _verify(self, target, body):
         """The manager's wazuh-agent+jwt check, in stdlib: Bearer HS256 over
-        exactly {alg,kid,typ} / {exp,iat,iss,jti,nbf,sub}, keyed with the 32
+        exactly {alg,kid,typ} / {exp,iat,iss,jti,nbf,sub} plus the optional iid, keyed with the 32
         bytes the 64-hex client.keys secret decodes to. The target and the body
         play no part (identity only)."""
         del target, body
@@ -220,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             return None, "malformed Authorization"
         if header != {"alg": "HS256", "kid": claims.get("sub"), "typ": "wazuh-agent+jwt"}:
             return None, f"unexpected header {header}"
-        if set(claims) != {"exp", "iat", "iss", "jti", "nbf", "sub"}:
+        if set(claims) - {"iid"} != {"exp", "iat", "iss", "jti", "nbf", "sub"}:
             return None, f"unexpected claim set {sorted(claims)}"
         expected = hmac.new(bytes.fromhex(active_key), f"{h64}.{p64}".encode(), hashlib.sha256).digest()
         if not hmac.compare_digest(expected, sig):

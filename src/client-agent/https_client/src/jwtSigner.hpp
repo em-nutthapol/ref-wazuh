@@ -19,7 +19,7 @@
 
 /// The agent's `wazuh-agent+jwt` bearer, minted with the SAME shared signer the
 /// manager's tests use (shared_modules/utils/jwt/jwtRequestTokenSigner.hpp):
-/// HS256 over exactly {alg,kid,typ} / {exp,iat,iss,jti,nbf,sub}, keyed with the
+/// HS256 over exactly {alg,kid,typ} / {exp,iat,iid,iss,jti,nbf,sub}, keyed with the
 /// 32 bytes the client.keys secret decodes to. jwt-cpp is header-only, so this
 /// adds no shared library to the agent.
 class JwtSigner final : public ISigner
@@ -45,6 +45,10 @@ class JwtSigner final : public ISigner
     private:
         mutable std::mutex m_agentIdMutex;
         std::string m_agentId;
+        /// The `iid` claim: drawn once per process and kept only in memory, so a cloned
+        /// endpoint never starts with its source's value. Empty (claim omitted) if the
+        /// CSPRNG failed.
+        const std::string m_instance;
         const IKeyProvider& m_keyProvider;
 };
 

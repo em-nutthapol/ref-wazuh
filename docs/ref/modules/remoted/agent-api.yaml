@@ -269,7 +269,8 @@ paths:
         The token follows the closed `wazuh-agent+jwt` profile: header exactly
         `{"alg":"HS256","kid":"<agent-id>","typ":"wazuh-agent+jwt"}`, claims exactly `exp`, `iat`,
         `iss` (`wazuh-agent/<agent-id>`), `jti` (16 random bytes, base64url), `nbf` (= `iat`) and
-        `sub` (= `<agent-id>`), `0 < exp - iat <= 60` (agents send 60), base64url without padding, at
+        `sub` (= `<agent-id>`), plus the optional `iid` (8 random bytes, base64url, the same in every
+        token of one agent process), `0 < exp - iat <= 60` (agents send 60), base64url without padding, at
         most 4096 bytes; HMAC-SHA256 with the 32-byte key the 64-hex `client.keys` secret decodes to.
         A token is accepted while `now <= exp + jwt_clock_skew` and
         `now - iat <= jwt_max_age + jwt_clock_skew` (60 + 30 s by default), and is never accepted
@@ -1349,7 +1350,9 @@ components:
           `client.keys` and is never sent)
         - claims: exactly `exp`, `iat`, `iss` (`wazuh-agent/<agent-id>`), `jti` (16 random bytes,
           base64url, fresh per request), `nbf` (= `iat`), `sub` (= `<agent-id>`); `0 < exp - iat <= 60`
-          (agents send 60)
+          (agents send 60). One optional claim: `iid` (8 random bytes, base64url, drawn when the agent
+          process starts and repeated in every token it signs), which the manager uses only to report
+          an agent key that more than one running agent signs with
         - signature: HMAC-SHA256 with the 32-byte key the 64-hex `client.keys` secret decodes to
         - acceptance window: `now <= exp + jwt_clock_skew` and
           `now - iat <= jwt_max_age + jwt_clock_skew` (60 + 30 s by default, `remoted.jwt_max_age` /

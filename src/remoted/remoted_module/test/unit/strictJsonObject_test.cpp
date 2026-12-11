@@ -67,6 +67,24 @@ TEST(StrictJsonObject, AcceptsExactlyTheAllowlistedObjectAndExposesTheValues)
     EXPECT_EQ(mixed.str(1), "001");
 }
 
+TEST(StrictJsonObject, AnOptionalMemberMayBeAbsentButKeepsItsTypeAndUniqueness)
+{
+    static constexpr std::array<JsonField, 2> fields {{{"sub", false}, {"iid", false, true}}};
+    StrictJsonObject<2> out;
+
+    ASSERT_TRUE(StrictJsonObject<2>::parse(fields, R"({"sub":"001"})", out));
+    EXPECT_TRUE(out.has(0));
+    EXPECT_FALSE(out.has(1));
+
+    ASSERT_TRUE(StrictJsonObject<2>::parse(fields, R"({"iid":"x","sub":"001"})", out));
+    EXPECT_TRUE(out.has(1));
+    EXPECT_EQ(out.str(1), "x");
+
+    EXPECT_FALSE(StrictJsonObject<2>::parse(fields, R"({"iid":"x"})", out));
+    EXPECT_FALSE(StrictJsonObject<2>::parse(fields, R"({"sub":"001","iid":1})", out));
+    EXPECT_FALSE(StrictJsonObject<2>::parse(fields, R"({"sub":"001","iid":"x","iid":"x"})", out));
+}
+
 TEST(StrictJsonObject, RejectsMissingExtraDuplicateNestedAndMistypedMembers)
 {
     EXPECT_FALSE(parses3(R"({"alg":"HS256","kid":"001"})"));                       // missing typ

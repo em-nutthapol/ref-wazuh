@@ -49,6 +49,13 @@ namespace remoted::auth
             return instance;
         }
 
+        // Two endpoints that hold one client.keys entry send every request with it, indefinitely.
+        remoted::common::LogThrottle& sharedKeyThrottle()
+        {
+            static remoted::common::LogThrottle instance;
+            return instance;
+        }
+
         // The only credential scheme the request path accepts, followed by one space. Matched
         // case-insensitively, as RFC 7235 2.1 defines auth schemes ("bearer" and "BEARER" are the same
         // scheme). Anything else is malformed, never "unsupported".
@@ -275,6 +282,28 @@ namespace remoted::auth
         if (!result.ok())
         {
             return toAuthError(result.error());
+        }
+
+        // Step 5: the agent instance, only now that the token is known to come from a holder of the
+        // key. The request is served either way: both endpoints hold a valid credential, and
+        // nothing here can tell which of them is the one that was enrolled.
+        if (result.instance() != 0 &&
+            m_keystore->recordInstance(kid->numeric(), result.instance(), currentUnixTimeSeconds))
+        {
+            if (const auto d = sharedKeyThrottle().record())
+            {
+                LOGFN_WARN(logFn(),
+                           "Agent key in use by more than one running agent: %llu detection(s) %s, most recently "
+                           "agent '%s' (last request from '%.*s'). Its requests alternate between agent instances, so "
+                           "more than one endpoint holds this agent's client.keys entry (a cloned or restored "
+                           "endpoint), and their data is stored under one agent. Remove client.keys from the "
+                           "duplicates and enroll them again.",
+                           static_cast<unsigned long long>(d.total),
+                           d.period().c_str(),
+                           kid->text().c_str(),
+                           static_cast<int>(peerIp.size()),
+                           peerIp.data());
+            }
         }
 
         // The identity every consumer downstream sees is the VERIFIED one: the token's `sub`, which

@@ -414,6 +414,123 @@ namespace
     }
 
     // ---------------------------------------------------------------------------
+    // Agent instances
+    // ---------------------------------------------------------------------------
+
+    TEST(AgentInstances, ARestartIsNeverAReturn)
+    {
+        remoted::auth::AgentInstances entry;
+        for (std::uint64_t instance = 1; instance <= 50; ++instance)
+        {
+            EXPECT_FALSE(remoted::auth::recordInstance(entry, instance, 1000));
+            EXPECT_FALSE(remoted::auth::recordInstance(entry, instance, 1001));
+        }
+    }
+
+    TEST(AgentInstances, ATokenWithoutInstanceIsIgnored)
+    {
+        remoted::auth::AgentInstances entry;
+        for (int i = 0; i < 10; ++i)
+        {
+            EXPECT_FALSE(remoted::auth::recordInstance(entry, 7, 1000));
+            EXPECT_FALSE(remoted::auth::recordInstance(entry, 0, 1000));
+        }
+    }
+
+    TEST(AgentInstances, TwoAlternatingInstancesAreReportedOnTheThirdReturn)
+    {
+        remoted::auth::AgentInstances entry;
+        EXPECT_FALSE(remoted::auth::recordInstance(entry, 1, 1000));
+        EXPECT_FALSE(remoted::auth::recordInstance(entry, 2, 1005));
+        EXPECT_FALSE(remoted::auth::recordInstance(entry, 1, 1010)); // return 1
+        EXPECT_FALSE(remoted::auth::recordInstance(entry, 2, 1015)); // return 2
+        EXPECT_TRUE(remoted::auth::recordInstance(entry, 1, 1020));  // return 3
+        // The count restarts.
+        EXPECT_FALSE(remoted::auth::recordInstance(entry, 2, 1025));
+        EXPECT_FALSE(remoted::auth::recordInstance(entry, 1, 1030));
+        EXPECT_TRUE(remoted::auth::recordInstance(entry, 2, 1035));
+    }
+
+    TEST(AgentInstances, FourInstancesInRotationAreReported)
+    {
+        remoted::auth::AgentInstances entry;
+        bool reported = false;
+        for (std::int64_t i = 0; i < 8 && !reported; ++i)
+        {
+            reported = remoted::auth::recordInstance(entry, static_cast<std::uint64_t>(i % 4 + 1), 1000 + i);
+        }
+        EXPECT_TRUE(reported);
+    }
+
+    // A request of the stopped process that arrives after the first one of its successor.
+    TEST(AgentInstances, ALateRequestOfAStoppedAgentIsNotReported)
+    {
+        remoted::auth::AgentInstances entry;
+        EXPECT_FALSE(remoted::auth::recordInstance(entry, 1, 1000));
+        EXPECT_FALSE(remoted::auth::recordInstance(entry, 2, 1001));
+        EXPECT_FALSE(remoted::auth::recordInstance(entry, 1, 1001));
+        EXPECT_FALSE(remoted::auth::recordInstance(entry, 2, 1002));
+        for (std::int64_t now = 1003; now < 1100; ++now)
+        {
+            EXPECT_FALSE(remoted::auth::recordInstance(entry, 2, now));
+        }
+    }
+
+    TEST(AgentInstances, ReturnsOutsideTheWindowDoNotAddUp)
+    {
+        remoted::auth::AgentInstances entry;
+        std::uint64_t instance = 1;
+        for (std::int64_t now = 1000; now < 1000 + 20 * (remoted::auth::kInstanceWindowSec + 1);
+             now += remoted::auth::kInstanceWindowSec / 2 + 1)
+        {
+            EXPECT_FALSE(remoted::auth::recordInstance(entry, instance, now)) << now;
+            instance = 3 - instance;
+        }
+    }
+
+    TEST_F(KeystoreTest, RecordInstanceReportsASharedKeyAndIgnoresUnknownAgents)
+    {
+        writeFile("001 a any ab3193e717865907fc0d347fe49f854699d497e441dd7f4d4c48052334363751\n");
+        Keystore keystore(m_path);
+
+        for (int i = 0; i < 10; ++i)
+        {
+            EXPECT_FALSE(keystore.recordInstance(2, 1 + i % 2, 1000 + i));
+        }
+        EXPECT_FALSE(keystore.recordInstance(1, 1, 1000));
+        EXPECT_FALSE(keystore.recordInstance(1, 2, 1001));
+        EXPECT_FALSE(keystore.recordInstance(1, 1, 1002));
+        EXPECT_FALSE(keystore.recordInstance(1, 2, 1003));
+        EXPECT_TRUE(keystore.recordInstance(1, 1, 1004));
+    }
+
+    TEST_F(KeystoreTest, InstancesSurviveAReloadUnlessTheKeyChanges)
+    {
+        const std::string keyA = "ab3193e717865907fc0d347fe49f854699d497e441dd7f4d4c48052334363751";
+        const std::string keyB = "cd3193e717865907fc0d347fe49f854699d497e441dd7f4d4c48052334363751";
+        writeFile("001 a any " + keyA + "\n");
+        Keystore keystore(m_path);
+
+        EXPECT_FALSE(keystore.recordInstance(1, 1, 1000));
+        EXPECT_FALSE(keystore.recordInstance(1, 2, 1001));
+        EXPECT_FALSE(keystore.recordInstance(1, 1, 1002));
+        EXPECT_FALSE(keystore.recordInstance(1, 2, 1003));
+
+        // Another agent enrolls: the state of 001 is kept, so the next return is the third.
+        writeFile("001 a any " + keyA + "\n002 b any " + keyB + "\n");
+        ASSERT_EQ(keystore.reload(), 2);
+        EXPECT_TRUE(keystore.recordInstance(1, 1, 1004));
+
+        EXPECT_FALSE(keystore.recordInstance(1, 2, 1005));
+        EXPECT_FALSE(keystore.recordInstance(1, 1, 1006));
+        // 001 enrolls again with a new key: what was seen with the old one is dropped.
+        writeFile("001 a any " + keyB + "\n");
+        ASSERT_EQ(keystore.reload(), 1);
+        EXPECT_FALSE(keystore.recordInstance(1, 2, 1007));
+        EXPECT_FALSE(keystore.recordInstance(1, 1, 1008));
+    }
+
+    // ---------------------------------------------------------------------------
     // Hot-reload: background watcher (inotify + fallback poll)
     // ---------------------------------------------------------------------------
 

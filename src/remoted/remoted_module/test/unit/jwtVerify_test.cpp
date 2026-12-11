@@ -162,6 +162,49 @@ TEST(JwtVerify, AcceptsSignerOutputRoundTrip)
     EXPECT_EQ(result.agent(), agent);
 }
 
+TEST(JwtVerify, InstanceIsOptionalAndReadFromTheSignedClaim)
+{
+    const auto key = vectorKey();
+    const auto agent = *CanonicalAgentId::parse("001");
+
+    const auto without = run(tv::kToken, key);
+    ASSERT_TRUE(without.ok());
+    EXPECT_EQ(without.instance(), 0u);
+
+    // Bytes 00..07, read big-endian.
+    const auto token = JwtRequestTokenSigner::sign(agent, key, at(kNow), tv::kJti, "AAECAwQFBgc");
+    ASSERT_TRUE(token);
+    const auto with = run(*token, key);
+    ASSERT_TRUE(with.ok()) << name(with.error());
+    EXPECT_EQ(with.instance(), 0x0001020304050607ull);
+
+    const auto fresh = JwtRequestTokenSigner::randomInstance();
+    ASSERT_TRUE(fresh);
+    EXPECT_TRUE(JwtRequestTokenSigner::isCanonicalInstance(*fresh));
+    EXPECT_NE(*fresh, *JwtRequestTokenSigner::randomInstance());
+}
+
+TEST(JwtVerify, RejectsInstanceThatIsNotEightCanonicalBytes)
+{
+    const auto key = vectorKey();
+    const auto agent = *CanonicalAgentId::parse("001");
+    for (const char* iid : {"", "AAECAwQFBg", "AAECAwQFBgcI", "AAECAwQFBgd", "AAECAwQFBg+", "AAECAwQFBgc="})
+    {
+        EXPECT_REJECTED(run(payloadReplacing(R"("iss":)", std::string(R"("iid":")") + iid + R"(","iss":)", key), key),
+                        VerifyError::InvalidToken,
+                        iid);
+        if (*iid != '\0')
+        {
+            EXPECT_FALSE(JwtRequestTokenSigner::sign(agent, key, at(kNow), tv::kJti, iid)) << iid;
+        }
+    }
+    EXPECT_REJECTED(
+        run(payloadReplacing(R"("iss":)", R"("iid":1,"iss":)", key), key), VerifyError::InvalidToken, "numeric iid");
+    EXPECT_REJECTED(run(payloadReplacing(R"("iss":)", R"("iid":"AAECAwQFBgc","iid":"AAECAwQFBgc","iss":)", key), key),
+                    VerifyError::InvalidToken,
+                    "duplicate iid");
+}
+
 TEST(JwtVerify, AcceptsWideAgentIds)
 {
     const auto key = vectorKey();

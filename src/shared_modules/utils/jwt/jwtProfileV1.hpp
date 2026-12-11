@@ -44,6 +44,13 @@ namespace jwt_profile::v1
     constexpr std::size_t kJtiBytes = 16;
     constexpr std::size_t kJtiChars = 22;
 
+    /// `iid` (optional): 8 CSPRNG bytes drawn once per agent process, base64url without padding ->
+    /// 11 chars, the same value in every token that process signs. It is not a credential and is
+    /// never stored: it only lets the verifier's caller tell two running agents that sign with one
+    /// key (a cloned endpoint) from one agent that restarted.
+    constexpr std::size_t kInstanceBytes = 8;
+    constexpr std::size_t kInstanceChars = 11;
+
     /// Upper bound on the bearer token text, enforced before any decoding.
     constexpr std::size_t kMaxTokenBytes = 4096;
 

@@ -38,6 +38,8 @@ namespace remoted::auth
      *      of what the agent signs, and it is checked before any HMAC is computed).
      *   4. JwtRequestTokenVerifier::verify(): HS256 signature with that key, exact claims, identity
      *      equality (kid == sub == iss suffix), time policy, canonical jti.
+     *   5. The token's optional `iid` is recorded in the keystore entry; an agent id whose requests
+     *      alternate between instances is reported in the log, and still served.
      * The identity handed back is the token's verified `sub`, never the raw header text.
      */
     class AuthMiddleware

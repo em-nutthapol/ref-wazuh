@@ -12,13 +12,13 @@
 
 /// @file strictJsonObject.hpp
 /// One-pass strict parser for the flat JSON objects of the JWT profiles (JOSE header, claims set):
-/// an exact allowlist of members, each with a fixed type (string or non-negative integer), no
-/// duplicates, no nesting, no extra members, root must be an object, **ASCII only** (the profiles'
-/// values -- algorithm, type, canonical agent id, base64url jti, integers -- never need anything
-/// else, and a non-ASCII byte is therefore a rejected token, never a "valid UTF-8" question). Built
-/// on rapidjson's SAX Reader over a length-bounded stream, so nothing is materialised beyond the
-/// expected fields and the parser can never read past the text it was given -- the strictness a
-/// generic JWT library cannot offer (jwtCppSpike_test.cpp pins why). Reused by every profile.
+/// an exact allowlist of members, each with a fixed type (string or non-negative integer) and either
+/// required or optional, no duplicates, no nesting, no extra members, root must be an object, **ASCII only** (the
+/// profiles' values -- algorithm, type, canonical agent id, base64url jti, integers -- never need anything else, and a
+/// non-ASCII byte is therefore a rejected token, never a "valid UTF-8" question). Built on rapidjson's SAX Reader over
+/// a length-bounded stream, so nothing is materialised beyond the expected fields and the parser can never read past
+/// the text it was given -- the strictness a generic JWT library cannot offer (jwtCppSpike_test.cpp pins why). Reused
+/// by every profile.
 
 #pragma once
 
@@ -39,7 +39,8 @@ namespace jwt_profile::v1
     struct JsonField
     {
         std::string_view name;
-        bool integer; ///< true: non-negative int64 required; false: string required
+        bool integer;          ///< true: non-negative int64 required; false: string required
+        bool optional {false}; ///< true: the member may be absent (see StrictJsonObject::has())
     };
 
     /// @tparam N number of fields in the allowlist (<= 16).
@@ -51,7 +52,8 @@ namespace jwt_profile::v1
     public:
         using Fields = std::array<JsonField, N>;
 
-        /// @return true iff `json` is exactly an object with all N fields, each of the right type.
+        /// @return true iff `json` is exactly an object with every required field and no member
+        /// outside the allowlist, each of the right type.
         static bool parse(const Fields& fields, std::string_view json, StrictJsonObject& out) noexcept
         {
             out = StrictJsonObject {};
@@ -75,7 +77,14 @@ namespace jwt_profile::v1
             rapidjson::MemoryStream memory {json.data(), json.size()};
             rapidjson::EncodedInputStream<rapidjson::UTF8<>, rapidjson::MemoryStream> stream {memory};
             const auto result = reader.Parse<rapidjson::kParseValidateEncodingFlag>(stream, sink);
+            out.m_seen = sink.seen;
             return !result.IsError() && sink.complete() && !sink.failed;
+        }
+
+        /// Whether member `i` was present; always true for a required one after a successful parse.
+        bool has(std::size_t i) const noexcept
+        {
+            return (m_seen & (1u << i)) != 0;
         }
 
         std::string_view str(std::size_t i) const noexcept
@@ -109,7 +118,15 @@ namespace jwt_profile::v1
             }
             bool complete() const noexcept
             {
-                return depth == 0 && seen == static_cast<std::uint16_t>((1u << N) - 1u);
+                std::uint16_t required {0};
+                for (std::size_t i = 0; i < N; ++i)
+                {
+                    if (!fields[i].optional)
+                    {
+                        required |= static_cast<std::uint16_t>(1u << i);
+                    }
+                }
+                return depth == 0 && (seen & required) == required;
             }
 
             bool StartObject()
@@ -207,5 +224,6 @@ namespace jwt_profile::v1
 
         std::array<std::string, N> m_strings {};
         std::array<std::int64_t, N> m_integers {};
+        std::uint16_t m_seen {0};
     };
 } // namespace jwt_profile::v1
