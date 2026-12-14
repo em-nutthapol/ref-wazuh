@@ -28839,8 +28839,11 @@ Behavior:
 - `separator` joins a key to its value and `delimiter` separates the pairs; both are literal strings of
   one or more characters and must differ. `quote` and `escape` are literal single characters.
 - The whole input must be a list of pairs with at least one pair. The text between quote characters is
-  one value even when it contains the separator or the delimiter, and an escaped quote is kept as a
-  literal character; unbalanced quotes fail.
+  one value even when it contains the separator or the delimiter; unbalanced quotes fail.
+- The escape character before the quote, the separator, the delimiter or another escape character is
+  removed and what it escapes is kept as a literal: `\\` gives one `\`, which does not escape what
+  follows it. Before anything else the escape character is kept. When `quote` and `escape` are the same
+  character, a doubled quote inside a quoted value stands for one quote instead.
 - Every value is stored as a string with its outer quotes removed; an empty value becomes null.
 - Keys lose their outer quotes; a key with dots creates nested objects (`a.b=1` gives
   `{"a": {"b": "1"}}`); a key nested deeper than 256 levels fails; when a key is repeated the last
@@ -29079,6 +29082,111 @@ normalize:
 
 ### Example 7
 
+An escaped escape character gives one escape character and does not escape the delimiter
+
+#### Asset
+
+```yaml
+normalize:
+  - map:
+      - target_field: parse_kv($input, '=', ' ', '"', '\\')
+```
+
+#### Input Event
+
+```json
+{
+  "input": "a=x\\\\ b=z",
+  "target_field": "any_value"
+}
+```
+
+#### Outcome Event
+
+```json
+{
+  "input": "a=x\\\\ b=z",
+  "target_field": {
+    "a": "x\\",
+    "b": "z"
+  }
+}
+```
+
+*The operation was successful*
+
+### Example 8
+
+An escaped escape character does not escape the closing quote
+
+#### Asset
+
+```yaml
+normalize:
+  - map:
+      - target_field: parse_kv($input, '=', ' ', '"', '\\')
+```
+
+#### Input Event
+
+```json
+{
+  "input": "a=\"C:\\\\Windows\\\\\" b=z",
+  "target_field": "any_value"
+}
+```
+
+#### Outcome Event
+
+```json
+{
+  "input": "a=\"C:\\\\Windows\\\\\" b=z",
+  "target_field": {
+    "a": "C:\\Windows\\",
+    "b": "z"
+  }
+}
+```
+
+*The operation was successful*
+
+### Example 9
+
+An escaped delimiter is kept and an escape character before any other character is kept as it is
+
+#### Asset
+
+```yaml
+normalize:
+  - map:
+      - target_field: parse_kv($input, '=', ',', '"', '\\')
+```
+
+#### Input Event
+
+```json
+{
+  "input": "a=x\\y\\,z,b=1",
+  "target_field": "any_value"
+}
+```
+
+#### Outcome Event
+
+```json
+{
+  "input": "a=x\\y\\,z,b=1",
+  "target_field": {
+    "a": "x\\y,z",
+    "b": "1"
+  }
+}
+```
+
+*The operation was successful*
+
+### Example 10
+
 An empty value is stored as null
 
 #### Asset
@@ -29112,7 +29220,7 @@ normalize:
 
 *The operation was successful*
 
-### Example 8
+### Example 11
 
 Values are stored as strings and a dotted key creates nested objects
 
@@ -29149,7 +29257,7 @@ normalize:
 
 *The operation was successful*
 
-### Example 9
+### Example 12
 
 Rejected at build time because the separator and the delimiter are equal
 
@@ -29181,7 +29289,7 @@ normalize:
 
 *The operation was performed with errors*
 
-### Example 10
+### Example 13
 
 The JSON Pointer escapes ~0 and ~1 in a key map to ~ and /
 
@@ -29216,7 +29324,7 @@ normalize:
 
 *The operation was successful*
 
-### Example 11
+### Example 14
 
 Fails when a key has an invalid JSON Pointer escape
 
