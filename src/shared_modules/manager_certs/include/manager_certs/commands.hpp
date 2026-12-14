@@ -500,6 +500,105 @@ namespace manager_certs
      */
     int runFromMaster(WriteRequest request, FromMasterRequest fetch, std::ostream& out, std::ostream& err);
 
+    /// Inputs of `revoke <certificate>`; everything main.cpp resolved from the configuration.
+    struct RevokeRequest
+    {
+        std::filesystem::path caDirectory; ///< `<configuration directory>/ca`: root 0700, root-ca.pem + root-ca.key.
+        std::filesystem::path bundlePath;  ///< `/remote/https/ca_certificate`, resolved; crl.pem is crlPathFor() of it.
+        std::string input;                 ///< The argument's bytes, already read by main.cpp (at most 1 MiB).
+        std::string inputDisplay;          ///< The argument's path, for messages.
+        std::string nodeType;              ///< `/cluster/node_type`; only selects the worker warning.
+        TimeSource time {};                ///< Each empty field means the one of systemTimeSource().
+        LockIo lockIo {};                  ///< The inner flock; runRevoke() always wraps it in boundedLockIo().
+        std::int64_t lockTimeoutSeconds {30}; ///< Per lock; equal to kCrlLockTimeoutSeconds.
+        IoPort io {};                         ///< Passed to writeCrlFile().
+    };
+
+    /**
+     * @brief `revoke <certificate>`: add a leaf's serial to the CRL of the CA that issued it, signed
+     *        with that CA's key on this node, and publish it in crl.pem next to the CA bundle.
+     *
+     * Runs on any node that holds the CA key, master or worker; the effective-UID guard is the
+     * caller's (main.cpp), the worker guard of the bundle writers does not apply.
+     *
+     * General rules:
+     *  - Every empty field of `time` is replaced by the one of systemTimeSource() on entry. now()
+     *    is thisUpdate, the revocation date and the floor of the CRL number.
+     *  - One bounded LockIo, boundedLockIo(lockIo, time, lockTimeoutSeconds), takes both locks: a
+     *    shared lock on caDirectory, then the exclusive `<bundle>.lock`. `lockIo` is never used
+     *    unwrapped.
+     *  - Exit 0 success (with or without warnings); 1 material rejected; 2 environment (could not
+     *    read, open, lock or write). No failure writes anything but `<bundle>.lock`, which
+     *    taking the bundle lock creates.
+     *  - The OpenSSL error queue is cleared after every OpenSSL failure and after the normal end of
+     *    every PEM read loop.
+     *  - root-ca.pem, root-ca.key, the bundle and crl.pem are opened with
+     *    O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC and must be regular files.
+     *  - The key is read into one buffer of st_size + 1 bytes (st_size at most 64 KiB) that is
+     *    cleansed on every exit; the passphrase callback records that it was called and returns 0,
+     *    and that flag is checked BEFORE the returned key: set means encrypted, even if a key with
+     *    an empty passphrase was returned. Nothing this command reads itself ever prompts: the
+     *    input and root-ca.pem are read with the same refusing callback, so an encrypted
+     *    CERTIFICATE block is one that cannot be decoded. The key and its buffer are freed
+     *    right after signing, before pruning and writing.
+     *  - The bundle is opened for the first time after `<bundle>.lock` is held (before that only
+     *    lstat), and the CRL file's group is that bundle's group.
+     *
+     * Diagnostics go to @p err as "wazuh-manager-certs: revoke: <text>", warnings as
+     * "wazuh-manager-certs: revoke: warning: <text>"; the success and already-revoked lines go to
+     * @p out. Texts (substrings the tests match):
+     *  - bundle absent, not regular or a symlink (before the lock, or unopenable after it) -- 2:
+     *    "<bundle> is not usable (<reason>)"
+     *  - input without any CERTIFICATE -- 1: "<input> holds no certificate"
+     *  - a block after the leaf that is not a CA -- 1: "<input>: only CA certificates may follow the leaf"
+     *  - caDirectory absent, not root's 0700, busy or unlockable -- 2: lockDirectoryShared()'s message
+     *  - root-ca.pem absent, a symlink, not regular, not root's, unreadable -- 2:
+     *    "the CA certificate is not usable on this node (<path>: <reason>)"
+     *  - root-ca.pem without exactly one certificate -- 2: "<path> must hold exactly one certificate"
+     *  - root-ca.key absent, a symlink, not regular, not root's, group/other bits, over 64 KiB or
+     *    unparsable -- 2: "the CA key is not usable on this node (<path>: <reason>); revoke on the
+     *    node that issued the leaf"
+     *  - an encrypted key -- 2: "encrypted CA keys are not supported: <path>"
+     *  - a key that does not match the CA -- 1: "<path> does not match <CN>"
+     *  - an expired CA (notAfter <= now) -- 1: "the CA <CN> expired on <ISO 8601 UTC>"
+     *  - the input is a CA -- 1: "<input> is a CA certificate; revoke takes a leaf"
+     *  - issuer name, AKI key id (compared only when the leaf has one) or signature mismatch -- 1:
+     *    "<input> was not issued by this node's CA (<CN>)"
+     *  - a negative serial -- 1: "<input> has a negative serial number"
+     *  - a CA whose keyUsage lacks cRLSign -- 1: "the CA's keyUsage does not allow signing CRLs"
+     *  - `<bundle>.lock` busy past the deadline -- 2: "is busy; retry"; any other lock failure -- 2:
+     *    the lock's own message
+     *  - crl.pem a symlink, not regular, not root's, unreadable, over kMaxCrlBytes, not canonical,
+     *    or its CRL of this CA not signed by it -- 2: "<path> cannot be used (<reason>); refusing to
+     *    overwrite existing revocations; restore it from a backup, or move it aside and revoke
+     *    again from the kept leaf PEMs"
+     *  - serial already listed -- 0, @p out: "serial <hex> is already revoked by <CN>; nothing
+     *    written"; nothing pruned; no warning but the worker one
+     *  - previous CRL number INT64_MAX -- 2: "the CRL number of <CN> cannot grow"
+     *  - bundle too large or with no certificate (after the lock) -- 0, warning "cannot read the CA
+     *    bundle (<reason>); no CRL was pruned", and the not-in-bundle warning below as well
+     *  - another issuer's CRL that verifies against no bundle certificate -- 0, dropped, one warning
+     *    each: "dropped the CRL of <issuer> (keyid <hex>): its CA is no longer in the CA bundle"
+     *  - signing CA not in the bundle -- 0, warning "the CA <CN> is not in the CA bundle; remoted
+     *    will not serve this CRL"
+     *  - the new CRL does not verify against the CA, or serialisation is empty -- 2: "cannot build
+     *    the new CRL (<reason>)"
+     *  - the serialised CRLs exceed kMaxCrlBytes -- 1: "the CRL would exceed 65536 bytes"
+     *  - writeCrlFile() not written -- 2: its message; written but not durable or with a leftover
+     *    temporary -- 0, warning with its message
+     *  - success -- 0, @p out: "revoked serial <hex> of <CN>; CRL number <N>; CRL digest
+     *    <crlContentSha256 of the CRLs written>"
+     *  - nodeType "worker" (success and already revoked) -- warning "with a shared CA, revoke on
+     *    the master; --from-master refuses to drop this serial"
+     * <hex> is serialHexOf(); <CN> the CA subject's commonName, else its one-line subject.
+     *
+     * The new CRL keeps the issuer's previous entries with their dates and adds (serial, now);
+     * CRL number max(previous + 1, now); thisUpdate now; nextUpdate the CA's notAfter; AKI key id
+     * keyIdOf(CA); SHA-256 for RSA/EC keys, no digest for Ed25519/Ed448. CRLs of other issuers are
+     * kept byte for byte unless dropped as above; the one being written is never dropped.
+     */
+    int runRevoke(const RevokeRequest& request, std::ostream& out, std::ostream& err);
+
 } // namespace manager_certs
 
 #endif // _MANAGER_CERTS_COMMANDS_HPP
