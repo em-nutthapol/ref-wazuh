@@ -792,6 +792,8 @@ STATIC void c_group(const char *group, OSHash **_f_time, os_md5 *_merged_sum, ch
                 if (merged_ok = MergeAppendFile(finalfp, DEFAULTAR, -1), merged_ok == 0) {
                     fclose(finalfp);
                     os_free(finalbuf);
+                    // Never matches the next scan, so the group is built again at the next reload
+                    ftime_add(_f_time, SHAREDCFG_FILENAME, 0);
                     return;
                 }
             }
@@ -808,6 +810,7 @@ STATIC void c_group(const char *group, OSHash **_f_time, os_md5 *_merged_sum, ch
             if (merged_ok == 0) {
                 fclose(finalfp);
                 os_free(finalbuf);
+                ftime_add(_f_time, SHAREDCFG_FILENAME, 0);
                 return;
             }
         }
@@ -819,6 +822,7 @@ STATIC void c_group(const char *group, OSHash **_f_time, os_md5 *_merged_sum, ch
                     unlink(merged_tmp);
                 }
                 os_free(finalbuf);
+                ftime_add(_f_time, SHAREDCFG_FILENAME, 0);
                 return;
             }
 
@@ -841,6 +845,7 @@ STATIC void c_group(const char *group, OSHash **_f_time, os_md5 *_merged_sum, ch
                     if (finalfp = wfopen(merged_tmp, "w"), finalfp == NULL) {
                         merror("Unable to open file: '%s' due to [(%d)-(%s)].", merged_tmp, errno, strerror(errno));
                         os_free(finalbuf);
+                        ftime_add(_f_time, SHAREDCFG_FILENAME, 0);
                         return;
                     }
                     merged_ok = fwrite(finalbuf, finalsize, 1, finalfp) == 1;
@@ -848,6 +853,7 @@ STATIC void c_group(const char *group, OSHash **_f_time, os_md5 *_merged_sum, ch
                         merror("Unable to write file: '%s' due to [(%d)-(%s)].", merged_tmp, errno, strerror(errno));
                         unlink(merged_tmp);
                         os_free(finalbuf);
+                        ftime_add(_f_time, SHAREDCFG_FILENAME, 0);
                         return;
                     }
                     os_free(finalbuf);
