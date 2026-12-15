@@ -41,6 +41,7 @@ All notable changes to this project will be documented in this file.
 - Fixed the vulnerability scanner ordering Python package development releases such as `2.0.dev3` after the final release `2.0` and after its pre-releases, which reported a development version as not affected by a vulnerability fixed in that final release. ([#42249](https://github.com/wazuh/wazuh/pull/42249))
 - Fixed Vulnerability Detection failing to migrate its `wazuh-states-vulnerabilities-*` index on every start, and losing the index documents, when the indexer held the template of another index name, as left by a hostname or cluster name change or by another manager sharing the indexer. The module template now targets only its own index, at priority 10. ([#41944](https://github.com/wazuh/wazuh/pull/41944))
 - Fixed `wazuh-analysisd` not releasing the memory of the fields of FIM events that it does not process. ([#42613](https://github.com/wazuh/wazuh/pull/42613))
+- Fixed `wazuh-analysisd` not releasing memory when replacing the value of a FIM event field. ([#42613](https://github.com/wazuh/wazuh/pull/42613))
 - Fixed the vulnerability scanner leaving the decompressed feed TAR of a previous database version, about 6 GB, in `tmp/` when an upgrade interrupted its first decompression, which could make the next decompression fail with `Write failed` on a tight disk. The decompression now removes the TAR files of every database version first. ([#42460](https://github.com/wazuh/wazuh/pull/42460))
 
 #### Changed
