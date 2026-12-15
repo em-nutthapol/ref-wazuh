@@ -78,6 +78,7 @@
 
 | Issue | Comment |
 |-------|---------|
+| [#42478](https://github.com/wazuh/wazuh/issues/42478) | Fixed logcollector skipping, without any message, the lines appended to a file it reopens (for example after `age` stops reading it) when `<only-future-events>` is not set: the 10M `max-size` default now applies with or without the element, and a skip over the limit is logged. |
 | [#41420](https://github.com/wazuh/wazuh/issues/41420) | Fixed a restart sent by the manager leaving the agent stopped when its configuration is broken: the agent now tests the configuration first and keeps running if the test fails. |
 | [#42028](https://github.com/wazuh/wazuh/issues/42028) | Fixed the macOS launchd job staying up with every agent daemon stopped after a start, reload or restart that left a daemon down. It now exits, `/Library/Ossec/Wazuh-launcher.log` names the daemon, and `wazuh-control start` brings the job back. |
 | [#41879](https://github.com/wazuh/wazuh/issues/41879) | Fixed the Windows agent uninstall leaving crash dump settings behind. |
