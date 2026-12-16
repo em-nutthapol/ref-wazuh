@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 #### Fixed
 
 - Fixed the `ossec-alert` decoder in `wazuh-analysisd` keeping a copy of every `srcip` and `user` field of a forwarded alert line that repeats them, instead of only the last one. ([#42698](https://github.com/wazuh/wazuh/pull/42698))
+- Fixed `wazuh-analysisd` parsing the alert agent IP from event locations that do not follow the `(name) ip->location` format. ([#42680](https://github.com/wazuh/wazuh/pull/42680))
 
 ### Agent
 
