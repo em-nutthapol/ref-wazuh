@@ -45,6 +45,7 @@ All notable changes to this project will be documented in this file.
 - Fixed a spurious `StarletteDeprecationWarning` printed by `cluster_control`, `agent_groups`, `agent_upgrade` and other framework CLI tools at startup. ([#42406](https://github.com/wazuh/wazuh/pull/42406))
 - Fixed the API answering 500 to a request body over `max_upload_size`, and 417 before reading the body when the request carried `Expect: 100-continue`, which left the client without an answer. Both are now refused with 413 and a message that names the limit, which the API log also records. ([#42519](https://github.com/wazuh/wazuh/issues/42519))
 - Fixed `wazuh-analysisd` not releasing the memory of the fields of FIM events that it does not process. ([#42639](https://github.com/wazuh/wazuh/pull/42639))
+- Fixed `wazuh-analysisd` not releasing memory when replacing the value of a FIM event field. ([#42639](https://github.com/wazuh/wazuh/pull/42639))
 
 ### Agent
 
