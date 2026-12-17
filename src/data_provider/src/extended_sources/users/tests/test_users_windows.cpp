@@ -79,13 +79,13 @@ class UsersHelperTest : public ::testing::Test
         }
 };
 
-TEST_F(UsersHelperTest, GetUserShellReturnsDefault)
+TEST_F(UsersHelperTest, GetUserShellReturnsEmpty)
 {
     auto mockApi = std::make_shared<MockWindowsApiWrapper>();
     UsersHelper helper(mockApi);
 
     std::string sid = "S-1-5-21-1234567890-1234567890-1234567890-1001";
-    EXPECT_EQ(helper.getUserShell(sid), "C:\\Windows\\system32\\cmd.exe");
+    EXPECT_TRUE(helper.getUserShell(sid).empty());
 }
 
 TEST_F(UsersHelperTest, ProcessLocalAccountsSingleUserReturnsExpectedUser)
@@ -112,6 +112,7 @@ TEST_F(UsersHelperTest, ProcessLocalAccountsSingleUserReturnsExpectedUser)
     userInfo4->usri4_comment = const_cast<LPWSTR>(testComment);
     userInfo4->usri4_password_age = passwordAge;
     userInfo4->usri4_user_sid = fakeSid;
+    userInfo4->usri4_flags = UF_SCRIPT | UF_ACCOUNTDISABLE;
 
     auto userInfo3 = netApiBuffer<USER_INFO_3>();
     userInfo3->usri3_primary_group_id = fakeRid;
@@ -145,9 +146,6 @@ TEST_F(UsersHelperTest, ProcessLocalAccountsSingleUserReturnsExpectedUser)
     EXPECT_CALL(*mockApi, GetSidSubAuthorityWrapper(fakeSid, 1))
     .WillOnce(::testing::Return(&fakeRid));
 
-    EXPECT_CALL(*mockApi, NetUserGetLocalGroupsWrapper(::testing::_, testUsername, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_))
-    .WillOnce(::testing::Return(ERROR_ACCESS_DENIED));
-
     EXPECT_CALL(*mockApi, NetUserGetInfoWrapper(::testing::_, testUsername, 3, ::testing::_))
     .WillOnce(::testing::DoAll(
                   ::testing::SetArgPointee<3>(reinterpret_cast<LPBYTE>(userInfo3)),
@@ -179,6 +177,7 @@ TEST_F(UsersHelperTest, ProcessLocalAccountsSingleUserReturnsExpectedUser)
     EXPECT_EQ(user.full_name, "Test Full Name");
     EXPECT_EQ(user.description, "Test comment");
     EXPECT_EQ(user.password_last_change, std::uint64_t{now - passwordAge});
+    EXPECT_TRUE(user.account_disabled);
     EXPECT_EQ(user.uid, std::uint32_t{1000});
     EXPECT_EQ(user.gid, std::uint32_t{1000});
     EXPECT_EQ(user.sid, "S-1-5-21-1000");
@@ -252,22 +251,16 @@ TEST_F(UsersHelperTest, ProcessRoamingProfilesReturnsExpectedUsers)
     .WillOnce(::testing::DoAll(
                   ::testing::Invoke([](HKEY, LPCWSTR, LPDWORD, LPDWORD type, LPBYTE data, LPDWORD)
     {
-        *type = REG_SZ;
-        const wchar_t* path = L"C:\\Users\\RoamingUser";
+        *type = REG_EXPAND_SZ;
+        const wchar_t* path = L"%USERS_TEST_ROOT%\\RoamingUser";
         memcpy(data, path, (wcslen(path) + 1) * sizeof(wchar_t));
     }),
     ::testing::Return(ERROR_SUCCESS)));
 
-    auto userGroupsBuffer = netApiBuffer<LOCALGROUP_USERS_INFO_0>();
-    userGroupsBuffer[0].lgrui0_name = const_cast<LPWSTR>(L"TestGroup");
-    EXPECT_CALL(*mockApi, NetUserGetLocalGroupsWrapper(nullptr, ::testing::StrEq(L"RoamingUser"), 0, 0, ::testing::_, MAX_PREFERRED_LENGTH, ::testing::_, ::testing::_))
-    .WillOnce(::testing::DoAll(
-                  ::testing::Invoke([userGroupsBuffer](LPCWSTR, LPCWSTR, DWORD, DWORD, LPBYTE * buffer, DWORD, LPDWORD, LPDWORD)
-    {
-        *buffer = reinterpret_cast<LPBYTE>(userGroupsBuffer);
-        return NERR_Success;
-    }),
-    ::testing::Return(NERR_Success)));
+    auto primaryGroupInfo = netApiBuffer<USER_INFO_3>();
+    primaryGroupInfo->usri3_primary_group_id = 513;
+    EXPECT_CALL(*mockApi, NetUserGetInfoWrapper(nullptr, ::testing::StrEq(L"RoamingUser"), 3, ::testing::_))
+    .WillOnce(::testing::DoAll(::testing::SetArgPointee<3>(reinterpret_cast<LPBYTE>(primaryGroupInfo)), ::testing::Return(NERR_Success)));
 
     PSID accountSid = reinterpret_cast<PSID>(0x2002);
     auto userInfo = netApiBuffer<USER_INFO_4>();
@@ -295,16 +288,19 @@ TEST_F(UsersHelperTest, ProcessRoamingProfilesReturnsExpectedUsers)
     EXPECT_CALL(*mockApi, RegCloseKeyWrapper(fakeProfileKey)).Times(1);
     EXPECT_CALL(*mockApi, FreeSidWrapper(fakeSid)).Times(1);
 
+    ASSERT_EQ(_putenv_s("USERS_TEST_ROOT", "C:\\Users"), 0);
     auto users = helper.processRoamingProfiles(processedSids);
 
     ASSERT_EQ(users.size(), size_t{1});
     EXPECT_EQ(users[0].username, "RoamingUser");
     EXPECT_EQ(users[0].uid, std::uint32_t{1002});
-    EXPECT_EQ(users[0].gid, std::uint32_t{1002});
+    EXPECT_EQ(users[0].gid, std::uint32_t{513});
     EXPECT_EQ(users[0].directory, "C:\\Users\\RoamingUser");
     EXPECT_EQ(users[0].full_name, "Roaming Full Name");
     EXPECT_EQ(users[0].description, "Comment for RoamingUser");
     EXPECT_EQ(users[0].password_last_change, std::uint64_t{now - passwordAge});
+    EXPECT_FALSE(users[0].account_disabled);
+    ASSERT_EQ(_putenv_s("USERS_TEST_ROOT", ""), 0);
 }
 
 TEST_F(UsersHelperTest, ProcessRoamingProfilesWithoutUserInfoLeavesFullNameAndPasswordLastChangeEmpty)
@@ -345,8 +341,6 @@ TEST_F(UsersHelperTest, ProcessRoamingProfilesWithoutUserInfoLeavesFullNameAndPa
         if (name) wcscpy(name, L"SystemLikeUser");
     }),
     ::testing::Return(TRUE)));
-    EXPECT_CALL(*mockApi, NetUserGetLocalGroupsWrapper(::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_))
-    .WillOnce(::testing::Return(ERROR_ACCESS_DENIED));
     // Level 3 (primary group) and level 4 (full name, password age) both fail
     EXPECT_CALL(*mockApi, NetUserGetInfoWrapper(nullptr, ::testing::StrEq(L"SystemLikeUser"), 3, ::testing::_))
     .WillOnce(::testing::Return(NERR_UserNotFound));
@@ -402,8 +396,6 @@ TEST_F(UsersHelperTest, ProcessRoamingProfilesIgnoresLocalAccountWithTheSameName
         if (name) wcscpy(name, L"bob");
     }),
     ::testing::Return(TRUE)));
-    EXPECT_CALL(*mockApi, NetUserGetLocalGroupsWrapper(::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_))
-    .WillOnce(::testing::Return(ERROR_ACCESS_DENIED));
     EXPECT_CALL(*mockApi, NetUserGetInfoWrapper(nullptr, ::testing::StrEq(L"bob"), 3, ::testing::_))
     .WillOnce(::testing::Return(NERR_UserNotFound));
 
@@ -481,8 +473,6 @@ TEST_F(UsersHelperTest, RoamingProfileKeepsItsPasswordHistoryWhenTheLookupFails)
         if (name) wcscpy(name, L"carol");
     }),
     ::testing::Return(TRUE)));
-    EXPECT_CALL(*mockApi, NetUserGetLocalGroupsWrapper(::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_))
-    .WillRepeatedly(::testing::Return(ERROR_ACCESS_DENIED));
     EXPECT_CALL(*mockApi, NetUserGetInfoWrapper(nullptr, ::testing::StrEq(L"carol"), 3, ::testing::_))
     .WillRepeatedly(::testing::Return(NERR_UserNotFound));
     EXPECT_CALL(*mockApi, NetUserGetInfoWrapper(nullptr, ::testing::StrEq(L"carol"), 4, ::testing::_))
@@ -576,8 +566,6 @@ class PasswordLastChangeTest : public UsersHelperTest
             }));
             EXPECT_CALL(*mockApi, GetSidSubAuthorityCountWrapper(fakeSid)).WillRepeatedly(::testing::Return(&subAuthCount));
             EXPECT_CALL(*mockApi, GetSidSubAuthorityWrapper(fakeSid, 1)).WillRepeatedly(::testing::Return(&fakeRid));
-            EXPECT_CALL(*mockApi, NetUserGetLocalGroupsWrapper(::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_))
-            .WillRepeatedly(::testing::Return(ERROR_ACCESS_DENIED));
             EXPECT_CALL(*mockApi, RegOpenKeyExWWrapper(::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_))
             .WillRepeatedly(::testing::Return(ERROR_FILE_NOT_FOUND));
         }
@@ -713,10 +701,11 @@ TEST(UsersProviderTest, CollectReportsFullNameDescriptionAndPasswordLastChange)
     user.description = "Test comment";
     user.type = "local";
     user.password_last_change = 1'799'996'400;
+    user.account_disabled = true;
 
     EXPECT_CALL(*mockHelper, processLocalAccounts(::testing::_)).WillOnce(::testing::Return(std::vector<User> {user}));
     EXPECT_CALL(*mockHelper, processRoamingProfiles(::testing::_)).WillOnce(::testing::Return(std::vector<User> {}));
-    EXPECT_CALL(*mockHelper, getUserShell(::testing::_)).WillOnce(::testing::Return("C:\\Windows\\system32\\cmd.exe"));
+    EXPECT_CALL(*mockHelper, getUserShell(::testing::_)).WillOnce(::testing::Return(""));
 
     UsersProvider provider(mockHelper);
     const auto result = provider.collect();
@@ -726,4 +715,5 @@ TEST(UsersProviderTest, CollectReportsFullNameDescriptionAndPasswordLastChange)
     EXPECT_EQ(result[0].at("full_name"), "Test Full Name");
     EXPECT_EQ(result[0].at("description"), "Test comment");
     EXPECT_EQ(result[0].at("password_last_change"), std::uint64_t{1'799'996'400});
+    EXPECT_TRUE(result[0].at("account_disabled").get<bool>());
 }
