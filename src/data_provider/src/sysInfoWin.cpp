@@ -1792,7 +1792,17 @@ nlohmann::json SysInfo::getUsers() const
         userItem["user_password_last_change"] = user["password_last_change"];
         userItem["user_password_max_days_between_changes"] = NOT_COLLECTED_VALUE;
         userItem["user_password_min_days_between_changes"] = NOT_COLLECTED_VALUE;
-        userItem["user_password_status"] = user["account_disabled"].get<bool>() ? "locked" : "active";
+
+        // null: account state unreadable (e.g. SYSTEM, domain accounts)
+        if (user["account_disabled"].is_boolean())
+        {
+            userItem["user_password_status"] = user["account_disabled"].get<bool>() ? "locked" : "active";
+        }
+        else
+        {
+            userItem["user_password_status"] = UNKNOWN_VALUE;
+        }
+
         userItem["user_password_warning_days_before_expiration"] = NOT_COLLECTED_VALUE;
 
         result.push_back(std::move(userItem));

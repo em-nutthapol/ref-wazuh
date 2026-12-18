@@ -15,6 +15,7 @@
 #include <limits>
 #include <set>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,7 @@ struct User
     std::string type;
     std::string directory;
     std::uint64_t password_last_change{0};
-    bool account_disabled{false};
+    std::optional<bool> account_disabled;
 
     bool operator==(const User& other) const
     {

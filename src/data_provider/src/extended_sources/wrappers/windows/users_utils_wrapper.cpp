@@ -392,9 +392,8 @@ void UsersHelper::loadUsers(std::set<std::string>& processed_sids)
             new_user.username = Utils::EncodingWindowsHelper::wstringToStringUTF8(user_info_lvl4->usri4_name);
             new_user.uid = getRidFromSid(sid);
 
-            /* NOTE: This still keeps the old behavior where if getting the gid
-               from the first local group or the primary group id fails,
-               then we use the uid of the user. */
+            /* NOTE: This still keeps the old behavior where if getting the
+               primary group id fails, then we use the uid of the user. */
             new_user.gid = getGidFromUsername(user_info_lvl4->usri4_name).value_or(new_user.uid);
             new_user.full_name = Utils::EncodingWindowsHelper::wstringToStringUTF8(user_info_lvl4->usri4_full_name);
             new_user.description = Utils::EncodingWindowsHelper::wstringToStringUTF8(user_info_lvl4->usri4_comment);
@@ -481,9 +480,8 @@ void UsersHelper::loadUsers(std::set<std::string>& processed_sids)
             if (lookupRet != FALSE)
             {
                 new_user.username = Utils::EncodingWindowsHelper::wstringToStringUTF8(account_name);
-                /* NOTE: This still keeps the old behavior where if getting the gid
-                from the first local group or the primary group id fails,
-                then we use the uid of the user. */
+                /* NOTE: This still keeps the old behavior where if getting the
+                primary group id fails, then we use the uid of the user. */
                 new_user.gid = getGidFromUsername(account_name).value_or(new_user.uid);
             }
             else

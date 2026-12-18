@@ -177,7 +177,8 @@ TEST_F(UsersHelperTest, ProcessLocalAccountsSingleUserReturnsExpectedUser)
     EXPECT_EQ(user.full_name, "Test Full Name");
     EXPECT_EQ(user.description, "Test comment");
     EXPECT_EQ(user.password_last_change, std::uint64_t{now - passwordAge});
-    EXPECT_TRUE(user.account_disabled);
+    ASSERT_TRUE(user.account_disabled.has_value());
+    EXPECT_TRUE(*user.account_disabled);
     EXPECT_EQ(user.uid, std::uint32_t{1000});
     EXPECT_EQ(user.gid, std::uint32_t{1000});
     EXPECT_EQ(user.sid, "S-1-5-21-1000");
@@ -299,7 +300,8 @@ TEST_F(UsersHelperTest, ProcessRoamingProfilesReturnsExpectedUsers)
     EXPECT_EQ(users[0].full_name, "Roaming Full Name");
     EXPECT_EQ(users[0].description, "Comment for RoamingUser");
     EXPECT_EQ(users[0].password_last_change, std::uint64_t{now - passwordAge});
-    EXPECT_FALSE(users[0].account_disabled);
+    ASSERT_TRUE(users[0].account_disabled.has_value());
+    EXPECT_FALSE(*users[0].account_disabled);
     ASSERT_EQ(_putenv_s("USERS_TEST_ROOT", ""), 0);
 }
 
@@ -355,6 +357,7 @@ TEST_F(UsersHelperTest, ProcessRoamingProfilesWithoutUserInfoLeavesFullNameAndPa
     EXPECT_EQ(users[0].gid, std::uint32_t{1003});
     EXPECT_TRUE(users[0].full_name.empty());
     EXPECT_EQ(users[0].password_last_change, std::uint64_t{0});
+    EXPECT_FALSE(users[0].account_disabled.has_value());
 }
 
 TEST_F(UsersHelperTest, ProcessRoamingProfilesIgnoresLocalAccountWithTheSameName)
@@ -423,6 +426,7 @@ TEST_F(UsersHelperTest, ProcessRoamingProfilesIgnoresLocalAccountWithTheSameName
     EXPECT_TRUE(users[0].full_name.empty());
     EXPECT_TRUE(users[0].description.empty());
     EXPECT_EQ(users[0].password_last_change, std::uint64_t{0});
+    EXPECT_FALSE(users[0].account_disabled.has_value());
 }
 
 TEST_F(UsersHelperTest, RoamingProfileKeepsItsPasswordHistoryWhenTheLookupFails)
@@ -716,4 +720,26 @@ TEST(UsersProviderTest, CollectReportsFullNameDescriptionAndPasswordLastChange)
     EXPECT_EQ(result[0].at("description"), "Test comment");
     EXPECT_EQ(result[0].at("password_last_change"), std::uint64_t{1'799'996'400});
     EXPECT_TRUE(result[0].at("account_disabled").get<bool>());
+}
+
+TEST(UsersProviderTest, CollectReportsNullAccountDisabledWhenTheAccountStateIsUnknown)
+{
+    auto mockHelper = std::make_shared<MockUsersHelper>();
+
+    User user;
+    user.uid = 18;
+    user.gid = 18;
+    user.sid = "S-1-5-18";
+    user.username = "SYSTEM";
+    user.type = "roaming";
+
+    EXPECT_CALL(*mockHelper, processLocalAccounts(::testing::_)).WillOnce(::testing::Return(std::vector<User> {}));
+    EXPECT_CALL(*mockHelper, processRoamingProfiles(::testing::_)).WillOnce(::testing::Return(std::vector<User> {user}));
+    EXPECT_CALL(*mockHelper, getUserShell(::testing::_)).WillOnce(::testing::Return(""));
+
+    UsersProvider provider(mockHelper);
+    const auto result = provider.collect();
+
+    ASSERT_EQ(result.size(), size_t{1});
+    EXPECT_TRUE(result[0].at("account_disabled").is_null());
 }

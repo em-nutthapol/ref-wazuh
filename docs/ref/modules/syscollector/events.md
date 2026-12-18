@@ -464,9 +464,9 @@ On macOS, `user.groups` holds the account's primary group, the local groups that
 
 On Linux, `user.last_login` is the newest of the `lastlog` record, the `lastlog2` database and any session open at scan time, and is `null` where the host records none. `user.auth_failures.count` counts the `btmp` records, including the rotated generation, that are newer than the account's last login, and is `null` (not collected) where the host keeps no usable record of either; `user.auth_failures.timestamp` is `null` when no failure is counted.
 
-Numbers a platform does not provide are `null`, not `0` or `-1`: `user.auth_failures.count`, `process.pid` when the account has no open session, the `user.password.*_days` fields and `user.password.last_change` and `user.password.last_set_time` when no change date is known. `user.password.last_set_time` is the date of the last password change.
+Numbers a platform does not provide are `null`, not `0` or `-1`: `user.auth_failures.count`, `process.pid` when the account has no open session, the `user.password.*_days` fields and `user.password.last_change` and `user.password.last_set_time` when no change date is known. `user.password.last_set_time` is the date of the last password change. On Linux, a shadow change time of `0` ("password must be changed at next login") is reported as no change date.
 
-On Windows, `user.group.id` is the account's primary group id, which does not change with local group membership, `user.password.status` is `locked` when the account is disabled and `active` otherwise, `user.shell` is `null` because Windows accounts have no login shell, and `user.home` has its environment variables expanded.
+On Windows, `user.group.id` is the account's primary group id, which does not change with local group membership, `user.password.status` is `locked` when the account is disabled, `active` when it is enabled and `null` when the account state cannot be read (for example SYSTEM, LOCAL SERVICE, NETWORK SERVICE and domain accounts), `user.shell` is `null` because Windows accounts have no login shell, and `user.home` has its environment variables expanded.
 
 ```json
 {
