@@ -51,6 +51,7 @@
 
 | Issue | Comment |
 |-------|---------|
+| [#42885](https://github.com/wazuh/wazuh/issues/42885) | Fixed `ignore_binaries` on Windows keeping a file that is neither ASCII nor UTF-8 when its lines end with LF, and logging the `(1116)` error for it at every file check. |
 
 ## Prior versions
 
