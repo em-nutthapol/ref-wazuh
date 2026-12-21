@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 - Fixed `wazuh-remoted` message workers waiting to send `#ping` replies. ([#42682](https://github.com/wazuh/wazuh/pull/42682))
 - Fixed `wazuh-analysisd` parsing the alert agent IP from event locations that do not follow the `(name) ip->location` format. ([#42680](https://github.com/wazuh/wazuh/pull/42680))
 - Fixed two memory leaks in the `wazuh-analysisd` FIM event decoder: it did not release the fields of events that it does not process, nor the previous value of a field when it replaced it. ([#42613](https://github.com/wazuh/wazuh/pull/42613))
+- Fixed the RBAC filtering of agent queries when the list of allowed or denied agents is very long. ([#42902](https://github.com/wazuh/wazuh/pull/42902))
 
 ### Agent
 
