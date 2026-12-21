@@ -1,3 +1,21 @@
+## [v5.0.1]
+
+### Agent
+
+#### Changed
+
+| Issue | Comment |
+|-------|---------|
+| [#42412](https://github.com/wazuh/wazuh/pull/42412) | Changed the warning the agent logs when it pauses event production because the manager answers and refuses it: a rejected key, a rejected version or an HTTP 403 refusal now each have their own message instead of `Manager unreachable`, which is kept for a manager that does not answer. The warning is logged again if the cause changes while paused, and the end of such a pause is logged as `Manager accepts this agent again` instead of `Manager reachable again`. |
+| [#42412](https://github.com/wazuh/wazuh/pull/42412) | Changed the messages the agent logs when the manager refuses its enrollment. A group that does not exist on the manager now names the groups in `<enrollment><groups>` (in `ossec.log` and in `wazuh-agent-auth`), a wrong enrollment password names the agent's password file instead of pointing at the manager, and a manager that requires a password the agent does not have is logged as an error naming where it goes, or naming the password file when the agent cannot read it. These refusals are logged as errors when they start and hourly while they last, with the retries in between at debug level. An agent removed on the manager that enrolls again now logs a warning instead of an error. |
+| [#42412](https://github.com/wazuh/wazuh/pull/42412) | Changed agent messages that named the wrong cause or used internal terms: error `(1215)` now says the configuration is invalid instead of `No client configured`, an unreadable client certificate or key is named with its path, and the CA bundle refresh, re-enrollment and package upgrade messages use plain words. |
+
+#### Fixed
+
+| Issue | Comment |
+|-------|---------|
+| [#42412](https://github.com/wazuh/wazuh/pull/42412) | Fixed the agent logging nothing and reporting `connected` in `wazuh-agentd.state` while the manager refuses its connections with HTTP 403, as `verification_mode` `full` does for a client certificate that does not list the agent's address. The agent now logs a warning with the manager's reason at the first refusal and hourly while it lasts, pauses event production and reports `disconnected` after `agent.https_producer_pause_threshold` refused cycles, and logs when the manager accepts it again. Events are kept and retried. |
+
 ## [v5.0.0]
 
 ### Manager
