@@ -319,6 +319,9 @@ EXPORTED void cbaseline_set_ports_all(int all);
  * admit the new cgroup or lose everything that unit does. */
 #define CB_CHANGED_KEYS (1u << 5)
 
+/* CPU or memory limits, changed by the runtime on the host. */
+#define CB_CHANGED_RESOURCES (1u << 6)
+
 #define CB_LIFECYCLE_ADDED   0
 #define CB_LIFECYCLE_CHANGED 1
 #define CB_LIFECYCLE_REMOVED 2
