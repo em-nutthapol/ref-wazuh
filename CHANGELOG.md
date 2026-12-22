@@ -12,6 +12,8 @@ All notable changes to this project will be documented in this file.
 - Fixed `wazuh-modulesd` stopping when the vulnerability scanner parsed a package version or matched a package name tens of thousands of characters long. ([#42727](https://github.com/wazuh/wazuh/pull/42727))
 - Fixed `wazuh-remoted` message workers waiting to send `#ping` replies. ([#42682](https://github.com/wazuh/wazuh/pull/42682))
 - Fixed `wazuh-analysisd` parsing the alert agent IP from event locations that do not follow the `(name) ip->location` format. ([#42680](https://github.com/wazuh/wazuh/pull/42680))
+- Fixed two memory leaks in the `wazuh-analysisd` FIM event decoder: it did not release the fields of events that it does not process, nor the previous value of a field when it replaced it. ([#42613](https://github.com/wazuh/wazuh/pull/42613))
+- Fixed RBAC policies on numeric resource ids not applying to other spellings of the same id, such as `01` for role 1 or `0005` for agent 005. ([#42950](https://github.com/wazuh/wazuh/pull/42950))
 
 ### Agent
 
@@ -23,12 +25,6 @@ All notable changes to this project will be documented in this file.
 - Fixed the Windows Syscollector browser extensions inventory not applying the profile file checks that Linux and macOS apply. It now opens profile files without following a link in the last path component, skips extension directories that are links or junctions, and only reads files owned by the account the profile is registered to (or by the Administrators group, for an administrator). ([#42803](https://github.com/wazuh/wazuh/pull/42803))
 - Fixed the Linux packages inventory dropping every package read after a malformed `/var/lib/dpkg/status` entry or snap. ([#42405](https://github.com/wazuh/wazuh/pull/42405))
 - Fixed `wazuh-modulesd` crashing or hanging on some malformed `/var/lib/dpkg/status` files. ([#42405](https://github.com/wazuh/wazuh/pull/42405))
-
-### Manager
-
-#### Fixed
-
-- Fixed two memory leaks in the `wazuh-analysisd` FIM event decoder: it did not release the fields of events that it does not process, nor the previous value of a field when it replaced it. ([#42613](https://github.com/wazuh/wazuh/pull/42613))
 
 ## [v4.14.13]
 
