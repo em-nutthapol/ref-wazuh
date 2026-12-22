@@ -15,6 +15,8 @@
 #include "json.hpp"
 #include <external/cpp-httplib/httplib.h>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -43,6 +45,9 @@ private:
     std::atomic<bool> m_indexMissing = false;
     std::function<std::string(const std::string&)> m_searchCallback = {};
     std::function<void(const std::string&)> m_deleteScrollCallback = {};
+    // Replaced while requests are served: each request runs the handler it copied.
+    std::shared_ptr<const std::function<bool(const httplib::Request&, httplib::Response&)>> m_preRoutingHandler;
+    std::mutex m_preRoutingMutex;
 
 public:
     /**
@@ -201,6 +206,20 @@ public:
     void setDeleteScrollCallback(std::function<void(const std::string&)> callback)
     {
         m_deleteScrollCallback = std::move(callback);
+    }
+
+    /**
+     * @brief Sets a handler that sees every request before the fixed endpoints. It returns true when it answered the
+     * request, false to let the fixed endpoints answer it.
+     *
+     * @param handler New handler.
+     */
+    void setPreRoutingHandler(std::function<bool(const httplib::Request&, httplib::Response&)> handler)
+    {
+        auto shared = std::make_shared<const std::function<bool(const httplib::Request&, httplib::Response&)>>(
+            std::move(handler));
+        std::scoped_lock lock(m_preRoutingMutex);
+        m_preRoutingHandler = std::move(shared);
     }
 
     /**
@@ -399,6 +418,18 @@ public:
                                 res.set_content(e.what(), "text/plain");
                             }
                         });
+
+        m_server.set_pre_routing_handler(
+            [this](const httplib::Request& req, httplib::Response& res)
+            {
+                std::shared_ptr<const std::function<bool(const httplib::Request&, httplib::Response&)>> handler;
+                {
+                    std::scoped_lock lock(m_preRoutingMutex);
+                    handler = m_preRoutingHandler;
+                }
+                return handler && (*handler)(req, res) ? httplib::Server::HandlerResponse::Handled
+                                                       : httplib::Server::HandlerResponse::Unhandled;
+            });
 
         m_server.set_keep_alive_max_count(1);
         m_server.listen(m_host, m_port);

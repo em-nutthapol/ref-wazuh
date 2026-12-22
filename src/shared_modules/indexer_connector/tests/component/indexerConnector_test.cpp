@@ -2452,3 +2452,585 @@ TEST_F(IndexerConnectorTest, TemplatePriorityConflictNotWarnedWhenNotExclusive)
     EXPECT_TRUE(
         hasCapturedLog(Log::LOGLEVEL_DEBUG_VERBOSE, "Index template 'indexer_connector_test_template' was rejected"));
 }
+
+namespace
+{
+    constexpr auto REQUEST_TIMEOUT_SECONDS {1};
+    // Longest a handler is held: above the outbox retry window below, and bounded so that a connector without a request
+    // limit still lets the test end.
+    constexpr auto MAX_HANG_TIME {std::chrono::seconds(40)};
+
+    /**
+     * @brief Holds every request that reaches it without answering, until it is opened or MAX_HANG_TIME passes.
+     */
+    class HangingHandler
+    {
+        std::atomic<bool> m_open {false};
+        std::atomic<int> m_calls {0};
+        std::atomic<std::chrono::steady_clock::rep> m_firstCall {0};
+        std::atomic<std::chrono::steady_clock::rep> m_secondCall {0};
+
+    public:
+        void operator()()
+        {
+            const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+            if (const auto call = ++m_calls; call <= 2)
+            {
+                (call == 1 ? m_firstCall : m_secondCall) = now;
+            }
+            const auto deadline = std::chrono::steady_clock::now() + MAX_HANG_TIME;
+            while (!m_open && std::chrono::steady_clock::now() < deadline)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+
+        void open()
+        {
+            m_open = true;
+        }
+
+        int calls() const
+        {
+            return m_calls.load();
+        }
+
+        std::chrono::steady_clock::duration betweenFirstCalls() const
+        {
+            return std::chrono::steady_clock::duration(m_secondCall.load() - m_firstCall.load());
+        }
+    };
+
+    nlohmann::json boundedConfig()
+    {
+        nlohmann::json config;
+        config["name"] = INDEXER_NAME;
+        config["hosts"] = nlohmann::json::array({A_ADDRESS});
+        config["request_timeout_seconds"] = REQUEST_TIMEOUT_SECONDS;
+        return config;
+    }
+} // namespace
+
+/**
+ * @brief An initialization request that the indexer never answers fails within the request limit, is reported with the
+ * index name and is retried until it succeeds.
+ *
+ */
+TEST_F(IndexerConnectorTest, InitializationUnansweredRequestRetries)
+{
+    clearCapturedLogs();
+    auto hang = std::make_shared<HangingHandler>();
+    m_indexerServers[A_IDX]->setInitTemplateCallback([hang](const std::string&) { (*hang)(); });
+
+    auto indexerConnector {
+        IndexerConnector(boundedConfig(), TEMPLATE_FILE_PATH, "", true, sharedTestLogFunction, INDEXER_TIMEOUT)};
+
+    EXPECT_NO_THROW(waitUntil(
+        []()
+        {
+            return hasCapturedLog(Log::LOGLEVEL_WARNING,
+                                  "IndexerConnector initialization failed for index 'indexer_connector_test'");
+        },
+        4000));
+    EXPECT_FALSE(hasCapturedLog(Log::LOGLEVEL_INFO, CONNECTOR_INITIALIZED_LOG));
+
+    hang->open();
+    EXPECT_NO_THROW(waitUntil([]() { return hasCapturedLog(Log::LOGLEVEL_INFO, CONNECTOR_INITIALIZED_LOG); }, 8000));
+    EXPECT_GE(hang->calls(), 2);
+}
+
+/**
+ * @brief A bulk request that the indexer never answers fails within the outbox limit and the batch is sent again.
+ *
+ */
+TEST_F(IndexerConnectorTest, OutboxUnansweredBulkRetries)
+{
+    auto hang = std::make_shared<HangingHandler>();
+    auto published = std::make_shared<std::atomic<int>>(0);
+    m_indexerServers[A_IDX]->setPublishCallback(
+        [hang, published](const std::string&)
+        {
+            (*hang)();
+            ++(*published);
+        });
+
+    auto indexerConnector {IndexerConnector(boundedConfig(), TEMPLATE_FILE_PATH, "", true, nullptr, INDEXER_TIMEOUT)};
+    ASSERT_NO_THROW(waitUntil([this]() { return m_indexerServers[A_IDX]->initialized(); }, MAX_INDEXER_INIT_TIME_MS));
+
+    nlohmann::json publishData;
+    publishData["id"] = INDEX_ID_A;
+    publishData["operation"] = "INSERT";
+    publishData["data"] = "content";
+    ASSERT_NO_THROW(indexerConnector.publish(publishData.dump()));
+
+    EXPECT_NO_THROW(waitUntil([hang]() { return hang->calls() >= 1; }, MAX_INDEXER_PUBLISH_TIME_MS));
+    // The outbox limit is ten request limits, and the dispatcher waits up to five seconds to fill the next bulk: the
+    // second attempt arrives before the held one is released.
+    EXPECT_NO_THROW(waitUntil([hang]() { return hang->calls() >= 2; }, 30000));
+    EXPECT_GE(hang->betweenFirstCalls(), std::chrono::seconds(9));
+    hang->open();
+    EXPECT_NO_THROW(waitUntil([published]() { return published->load() >= 2; }, MAX_INDEXER_PUBLISH_TIME_MS));
+}
+
+namespace
+{
+    constexpr auto TASK_RUNNING {R"({"completed":false})"};
+    constexpr auto TASK_DONE {R"({"completed":true,"response":{"total":5,"failures":[]}})"};
+    constexpr auto TASK_FAILURES {R"({"completed":true,"response":{"failures":[{"id":"1","cause":{}}]}})"};
+    constexpr auto TASK_CANCELED {R"({"completed":true,"response":{"canceled":"by user request","failures":[]}})"};
+    constexpr auto TASK_TIMED_OUT {R"({"completed":true,"response":{"timed_out":true,"failures":[]}})"};
+    constexpr auto TASK_ERROR {R"({"completed":true,"error":{"type":"illegal_state_exception"}})"};
+    // A status request held past the request limit, so that it gets no answer.
+    constexpr auto NO_ANSWER {0};
+    // A status request after which the server reports a red health for a while, so that the monitoring marks it down.
+    constexpr auto THEN_UNHEALTHY {-1};
+
+    using Polls = std::vector<std::pair<int, std::string>>;
+
+    /**
+     * @brief Answers the requests of a mappings migration whose reindex runs as task 'node:1'. Its status requests get
+     * the scripted answers in order, the last one repeated.
+     */
+    struct MigrationIndexer
+    {
+        Polls polls;
+        // The index already has the template mappings and a backup with more documents, as a run stopped during the
+        // reindex leaves them.
+        bool migrated {false};
+        // The mappings still differ and a reindex left running by a previous run, 'node:7', copies the backup.
+        bool leftover {false};
+        // The reindex left running ends without a stored result.
+        bool leftoverGone {false};
+        // The task list also shows reindexes of other indices and a second one of this index, 'node:4'.
+        bool decoys {false};
+        // The user cannot list the tasks.
+        bool listForbidden {false};
+        // Documents the index shows once refreshed after the copy: fewer than the 5 of the backup leave it short.
+        int indexDocumentsAfterRefresh {5};
+
+        std::atomic<int> taskPolls {0};
+        std::atomic<int> leftoverPolls {0};
+        std::atomic<int> blocks {0};
+        std::atomic<bool> blockedBeforeLeftoverDone {false};
+        std::atomic<bool> reindexRequested {false};
+        std::atomic<bool> asyncReindex {false};
+        std::atomic<bool> refreshed {false};
+        std::atomic<bool> backupDeleted {false};
+        std::atomic<std::chrono::steady_clock::rep> unhealthyUntil {0};
+
+        explicit MigrationIndexer(Polls scripted) : polls(std::move(scripted)) {}
+
+        bool taskDone() const
+        {
+            return taskPolls.load() >= static_cast<int>(polls.size());
+        }
+
+        bool leftoverDone() const
+        {
+            return leftoverPolls.load() >= 2;
+        }
+
+        bool operator()(const httplib::Request& req, httplib::Response& res)
+        {
+            const std::string index {INDEXER_NAME};
+            const auto request = req.method + " " + req.path;
+            const auto json = [&res](const std::string& body, int status = 200)
+            {
+                res.status = status;
+                res.set_content(body, "application/json");
+                return true;
+            };
+
+            if (request == "GET /_cat/health" &&
+                std::chrono::steady_clock::now().time_since_epoch().count() < unhealthyUntil.load())
+            {
+                return json(R"([{"status":"red"}])");
+            }
+            if (request == "GET /" + index + "/_mapping")
+            {
+                const auto mappings = migrated ? TEMPLATE_DATA.at("template").at("mappings")
+                                               : nlohmann::json::parse(R"({"properties":{}})");
+                return json(nlohmann::json {{index, {{"mappings", mappings}}}}.dump());
+            }
+            if (request == "GET /" + index + "/_settings")
+            {
+                return json(R"({")" + index +
+                            R"(":{"settings":{"index":{"number_of_shards":"1","number_of_replicas":"0"}}}})");
+            }
+            if (request == "GET /" + index + "-backup/_settings")
+            {
+                return (migrated || leftover) && !backupDeleted
+                           ? json(R"({")" + index + R"(-backup":{"settings":{"index":{"uuid":"u"}}}})")
+                           : json(R"({"error":{"type":"index_not_found_exception"},"status":404})", 404);
+            }
+            if (request == "GET /" + index + "-backup/_count")
+            {
+                return json(R"({"count":5})");
+            }
+            // The reindex does not refresh the index, so its count lags behind the copy until a refresh.
+            if (request == "GET /" + index + "/_count")
+            {
+                const auto copied = taskDone() || (leftoverGone && leftoverDone());
+                return json(R"({"count":)" + std::to_string(refreshed && copied ? indexDocumentsAfterRefresh : 2) +
+                            "}");
+            }
+            if (request == "POST /" + index + "/_refresh")
+            {
+                refreshed = true;
+                return json("{}");
+            }
+            if (request == "PUT /" + index + "/_block/write")
+            {
+                ++blocks;
+                blockedBeforeLeftoverDone = blockedBeforeLeftoverDone || (leftover && !leftoverDone());
+                return json("{}");
+            }
+            if (request == "PUT /" + index + "/_clone/" + index + "-backup" || request == "DELETE /" + index)
+            {
+                return json("{}");
+            }
+            if (request == "DELETE /" + index + "-backup")
+            {
+                backupDeleted = true;
+                return json("{}");
+            }
+            if (request == "POST /_reindex")
+            {
+                reindexRequested = true;
+                asyncReindex = req.get_param_value("wait_for_completion") == "false";
+                return json(R"({"task":"node:1"})");
+            }
+            if (request == "GET /_tasks")
+            {
+                if (listForbidden)
+                {
+                    return json(R"({"error":{"type":"security_exception"},"status":403})", 403);
+                }
+                auto tasks = nlohmann::json::object();
+                const auto add = [&tasks](const std::string& id, const std::string& target)
+                {
+                    tasks[id] = {{"action", "indices:data/write/reindex"},
+                                 {"description", "reindex from [" + target + "-backup] to [" + target + "]"}};
+                };
+                if ((migrated || reindexRequested) && !taskDone())
+                {
+                    add("node:1", index);
+                }
+                if (leftover && !leftoverDone())
+                {
+                    add("node:7", index);
+                }
+                if (decoys)
+                {
+                    add("node:2", index + "-2");
+                    add("node:3", "other");
+                    add("node:4", index);
+                }
+                return json(nlohmann::json {{"nodes", {{"node", {{"tasks", tasks}}}}}}.dump());
+            }
+            if (request == "GET /_tasks/node:4")
+            {
+                return json(TASK_DONE);
+            }
+            if (request == "GET /_tasks/node:7")
+            {
+                if (++leftoverPolls < 2)
+                {
+                    return json(TASK_RUNNING);
+                }
+                if (leftoverGone)
+                {
+                    return json(R"({"error":{"type":"resource_not_found_exception"},"status":404})", 404);
+                }
+                // The write block of a migration makes the reindex fail.
+                return json(blockedBeforeLeftoverDone ? R"({"completed":true,"response":{"failures":[{"id":"1"}]}})"
+                                                      : TASK_DONE);
+            }
+            if (request == "GET /_tasks/node:1")
+            {
+                const auto& [status, body] = polls.at(std::min<size_t>(taskPolls++, polls.size() - 1));
+                if (status == NO_ANSWER)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+                    return json(TASK_RUNNING);
+                }
+                if (status == THEN_UNHEALTHY)
+                {
+                    unhealthyUntil =
+                        (std::chrono::steady_clock::now() + std::chrono::milliseconds(2500)).time_since_epoch().count();
+                    return json(TASK_RUNNING);
+                }
+                return json(body, status);
+            }
+            return false;
+        }
+    };
+
+    std::shared_ptr<MigrationIndexer> serveMigration(FakeIndexer& server, Polls polls)
+    {
+        auto migration = std::make_shared<MigrationIndexer>(std::move(polls));
+        server.setPreRoutingHandler([migration](const httplib::Request& req, httplib::Response& res)
+                                    { return (*migration)(req, res); });
+        return migration;
+    }
+} // namespace
+
+/**
+ * @brief How the reindex task of a migration ends, and what the connector does then.
+ */
+struct TaskOutcome
+{
+    const char* name;
+    // Answers to the status requests of the task.
+    Polls polls;
+    // The migration completes: the backup is deleted, without fallback.
+    bool completes;
+    // A log the outcome leaves.
+    int logLevel;
+    const char* log;
+};
+
+/**
+ * @brief A reindex left running by a previous run, met on the restart (mappings already migrated) or on another
+ * migration (mappings still different).
+ */
+struct LeftRunningCase
+{
+    const char* name;
+    // The mappings are already migrated (a restart), or still differ (another migration follows).
+    bool migrated;
+    // The reindex left running ends without a stored result.
+    bool gone;
+    // The task list also shows reindexes of other indices and a second one of this index.
+    bool decoys;
+    // The user cannot list the tasks.
+    bool listForbidden;
+    // Documents the index shows once refreshed after the copy.
+    int indexDocumentsAfterRefresh;
+    // Another migration runs afterwards.
+    bool migrates;
+    // The backup is judged by the document counts.
+    bool counted;
+    bool backupDeleted;
+    // A log the start leaves.
+    int logLevel;
+    const char* log;
+};
+
+class IndexerConnectorTaskOutcomeTest
+    : public IndexerConnectorTest
+    , public ::testing::WithParamInterface<TaskOutcome>
+{
+};
+
+class IndexerConnectorLeftRunningTest
+    : public IndexerConnectorTest
+    , public ::testing::WithParamInterface<LeftRunningCase>
+{
+};
+
+/**
+ * @brief The reindex of a migration runs as a task polled with bounded requests. A status request without a usable
+ * answer, or while no server is available, is asked again; a task that does not copy every document, or whose status
+ * cannot be read, or that is gone, takes the fallback and keeps the backup.
+ *
+ */
+TEST_P(IndexerConnectorTaskOutcomeTest, Migration)
+{
+    const auto& outcome = GetParam();
+    clearCapturedLogs();
+    const auto migration = serveMigration(*m_indexerServers[A_IDX], outcome.polls);
+
+    auto indexerConnector {
+        IndexerConnector(boundedConfig(), TEMPLATE_FILE_PATH, "", true, sharedTestLogFunction, INDEXER_TIMEOUT)};
+    ASSERT_NO_THROW(waitUntil([]() { return hasCapturedLog(Log::LOGLEVEL_INFO, CONNECTOR_INITIALIZED_LOG); }, 20000));
+
+    EXPECT_TRUE(migration->asyncReindex.load());
+    EXPECT_EQ(migration->backupDeleted.load(), outcome.completes);
+    EXPECT_EQ(hasCapturedLog(Log::LOGLEVEL_WARNING, "Failed to reindex"), !outcome.completes);
+    EXPECT_TRUE(hasCapturedLog(outcome.logLevel, outcome.log));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Reindex,
+    IndexerConnectorTaskOutcomeTest,
+    ::testing::Values(TaskOutcome {.name = "Retried",
+                                   .polls = {{NO_ANSWER, ""},
+                                             {THEN_UNHEALTHY, ""},
+                                             {200, TASK_RUNNING},
+                                             {503, "{}"},
+                                             {429, "{}"},
+                                             {200, TASK_DONE}},
+                                   .completes = true,
+                                   .logLevel = Log::LOGLEVEL_DEBUG_VERBOSE,
+                                   .log = "Unable to get reindex task 'node:1': No available server"},
+                      TaskOutcome {.name = "Failures",
+                                   .polls = {{200, TASK_RUNNING}, {200, TASK_FAILURES}},
+                                   .completes = false,
+                                   .logLevel = Log::LOGLEVEL_WARNING,
+                                   .log = "Reindex task 'node:1' failed"},
+                      TaskOutcome {.name = "Canceled",
+                                   .polls = {{200, TASK_CANCELED}},
+                                   .completes = false,
+                                   .logLevel = Log::LOGLEVEL_WARNING,
+                                   .log = "Reindex task 'node:1' failed"},
+                      TaskOutcome {.name = "TimedOut",
+                                   .polls = {{200, TASK_TIMED_OUT}},
+                                   .completes = false,
+                                   .logLevel = Log::LOGLEVEL_WARNING,
+                                   .log = "Reindex task 'node:1' failed"},
+                      TaskOutcome {.name = "Error",
+                                   .polls = {{200, TASK_ERROR}},
+                                   .completes = false,
+                                   .logLevel = Log::LOGLEVEL_WARNING,
+                                   .log = "Reindex task 'node:1' failed"},
+                      TaskOutcome {.name = "Gone",
+                                   .polls = {{200, TASK_RUNNING}, {404, "{}"}},
+                                   .completes = false,
+                                   .logLevel = Log::LOGLEVEL_WARNING,
+                                   .log = "Reindex task 'node:1' no longer exists"},
+                      TaskOutcome {.name = "Unreadable",
+                                   .polls = {{403, "{}"}},
+                                   .completes = false,
+                                   .logLevel = Log::LOGLEVEL_WARNING,
+                                   .log = "Unable to get reindex task 'node:1'"}),
+    [](const auto& info) { return std::string(info.param.name); });
+
+/**
+ * @brief A stop in the middle of the reindex leaves the task to the indexer and ends the initialization without
+ * fallback.
+ *
+ */
+TEST_F(IndexerConnectorTest, ReindexLeftRunningOnStop)
+{
+    clearCapturedLogs();
+    const auto migration = serveMigration(*m_indexerServers[A_IDX], {{200, TASK_RUNNING}});
+
+    auto indexerConnector {std::make_unique<IndexerConnector>(
+        boundedConfig(), TEMPLATE_FILE_PATH, "", true, sharedTestLogFunction, INDEXER_TIMEOUT)};
+    ASSERT_NO_THROW(waitUntil([migration]() { return migration->taskPolls.load() >= 1; }, 8000));
+    indexerConnector.reset();
+
+    EXPECT_FALSE(migration->backupDeleted.load());
+    EXPECT_FALSE(hasCapturedLog(Log::LOGLEVEL_WARNING, "Failed to reindex"));
+    EXPECT_FALSE(hasCapturedLog(Log::LOGLEVEL_WARNING, "IndexerConnector initialization failed"));
+    EXPECT_FALSE(hasCapturedLog(Log::LOGLEVEL_INFO, CONNECTOR_INITIALIZED_LOG));
+}
+
+/**
+ * @brief A reindex left running by a previous run is waited for before the connector writes and before another
+ * migration blocks the index. Once it completes with its result the backup is deleted; otherwise, or when the tasks
+ * cannot be listed, the document counts decide, and a short copy stops another migration before the block.
+ *
+ */
+TEST_P(IndexerConnectorLeftRunningTest, Start)
+{
+    const auto& leftRunning = GetParam();
+    clearCapturedLogs();
+    // On the restart the reindex left running is 'node:1', whose status ends in 404 without a stored result.
+    const auto last =
+        leftRunning.migrated && leftRunning.gone ? Polls::value_type {404, "{}"} : Polls::value_type {200, TASK_DONE};
+    const auto migration = serveMigration(*m_indexerServers[A_IDX], {{200, TASK_RUNNING}, last});
+    migration->migrated = leftRunning.migrated;
+    migration->leftover = !leftRunning.migrated;
+    migration->leftoverGone = leftRunning.gone;
+    migration->decoys = leftRunning.decoys;
+    migration->listForbidden = leftRunning.listForbidden;
+    migration->indexDocumentsAfterRefresh = leftRunning.indexDocumentsAfterRefresh;
+
+    auto indexerConnector {
+        IndexerConnector(boundedConfig(), TEMPLATE_FILE_PATH, "", true, sharedTestLogFunction, INDEXER_TIMEOUT)};
+    ASSERT_NO_THROW(waitUntil([]() { return hasCapturedLog(Log::LOGLEVEL_INFO, CONNECTOR_INITIALIZED_LOG); }, 10000));
+
+    EXPECT_EQ(migration->reindexRequested.load(), leftRunning.migrates);
+    EXPECT_EQ(migration->blocks.load() > 0, leftRunning.migrates);
+    EXPECT_FALSE(migration->blockedBeforeLeftoverDone.load());
+    EXPECT_EQ(migration->refreshed.load(), leftRunning.counted);
+    EXPECT_EQ(migration->backupDeleted.load(), leftRunning.backupDeleted);
+    EXPECT_EQ(hasCapturedLog(Log::LOGLEVEL_WARNING, "Failed to reindex"),
+              !leftRunning.migrated && !leftRunning.migrates);
+    EXPECT_TRUE(hasCapturedLog(leftRunning.logLevel, leftRunning.log));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Reindex,
+    IndexerConnectorLeftRunningTest,
+    ::testing::Values(LeftRunningCase {.name = "AwaitedOnRestart",
+                                       .migrated = true,
+                                       .gone = false,
+                                       .decoys = true,
+                                       .listForbidden = false,
+                                       .indexDocumentsAfterRefresh = 5,
+                                       .migrates = false,
+                                       .counted = false,
+                                       .backupDeleted = true,
+                                       .logLevel = Log::LOGLEVEL_INFO,
+                                       .log = "left running by a previous run (task 'node:4')"},
+                      LeftRunningCase {.name = "WithoutResultCompleteCopy",
+                                       .migrated = true,
+                                       .gone = true,
+                                       .decoys = false,
+                                       .listForbidden = false,
+                                       .indexDocumentsAfterRefresh = 5,
+                                       .migrates = false,
+                                       .counted = true,
+                                       .backupDeleted = true,
+                                       .logLevel = Log::LOGLEVEL_INFO,
+                                       .log = "left running by a previous run (task 'node:1')"},
+                      LeftRunningCase {.name = "WithoutResultShortCopy",
+                                       .migrated = true,
+                                       .gone = true,
+                                       .decoys = false,
+                                       .listForbidden = false,
+                                       .indexDocumentsAfterRefresh = 3,
+                                       .migrates = false,
+                                       .counted = true,
+                                       .backupDeleted = false,
+                                       .logLevel = Log::LOGLEVEL_WARNING,
+                                       .log = "with 5 documents: index 'indexer_connector_test' holds 3"},
+                      LeftRunningCase {
+                          .name = "ListForbidden",
+                          .migrated = true,
+                          .gone = false,
+                          .decoys = false,
+                          .listForbidden = true,
+                          .indexDocumentsAfterRefresh = 5,
+                          .migrates = false,
+                          .counted = true,
+                          .backupDeleted = false,
+                          .logLevel = Log::LOGLEVEL_WARNING,
+                          .log = "Unable to look for a reindex of index 'indexer_connector_test' left running"},
+                      LeftRunningCase {.name = "BeforeAnotherMigration",
+                                       .migrated = false,
+                                       .gone = false,
+                                       .decoys = false,
+                                       .listForbidden = false,
+                                       .indexDocumentsAfterRefresh = 5,
+                                       .migrates = true,
+                                       .counted = false,
+                                       .backupDeleted = true,
+                                       .logLevel = Log::LOGLEVEL_INFO,
+                                       .log = "left running by a previous run (task 'node:7')"},
+                      LeftRunningCase {.name = "WithoutResultCompleteCopyBeforeAnotherMigration",
+                                       .migrated = false,
+                                       .gone = true,
+                                       .decoys = false,
+                                       .listForbidden = false,
+                                       .indexDocumentsAfterRefresh = 5,
+                                       .migrates = true,
+                                       .counted = true,
+                                       .backupDeleted = true,
+                                       .logLevel = Log::LOGLEVEL_INFO,
+                                       .log = "left running by a previous run (task 'node:7')"},
+                      LeftRunningCase {.name = "WithoutResultShortCopyBeforeAnotherMigration",
+                                       .migrated = false,
+                                       .gone = true,
+                                       .decoys = false,
+                                       .listForbidden = false,
+                                       .indexDocumentsAfterRefresh = 3,
+                                       .migrates = false,
+                                       .counted = true,
+                                       .backupDeleted = false,
+                                       .logLevel = Log::LOGLEVEL_WARNING,
+                                       .log = "A reindex left running by a previous run may not have completed"}),
+    [](const auto& info) { return std::string(info.param.name); });
