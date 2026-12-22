@@ -146,6 +146,7 @@
     FRIEND_TEST(SyscollectorImpTest, AnAccountFileChangeIsRequestedOnceItsWaitEnds);                                   \
     FRIEND_TEST(SyscollectorImpTest, AListenerChangeIsRequestedOnceItsWaitEnds);                                       \
     FRIEND_TEST(SyscollectorImpTest, TheFreshnessThreadWalksAContainerOnceItsAccountWaitEnds);                         \
+    FRIEND_TEST(SyscollectorImpTest, HardwareDriftIsStoredButOnlyALimitChangeIsReported);                              \
     FRIEND_TEST(SyscollectorImpTest, AnIncompleteListingThatNamesItsUnkeyedIdsStillArmsTheRestartReconcile)
 #else
 #define SYSCOLLECTOR_FRIEND_TEST_DECLARATIONS
