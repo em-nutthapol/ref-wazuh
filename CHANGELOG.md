@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - Fixed `wazuh-modulesd` stopping when the vulnerability scanner parsed a package version or matched a package name tens of thousands of characters long. ([#42727](https://github.com/wazuh/wazuh/pull/42727))
 - Fixed `wazuh-remoted` message workers waiting to send `#ping` replies. ([#42682](https://github.com/wazuh/wazuh/pull/42682))
 - Fixed `wazuh-analysisd` parsing the alert agent IP from event locations that do not follow the `(name) ip->location` format. ([#42680](https://github.com/wazuh/wazuh/pull/42680))
+- Fixed the indexer connector of `wazuh-modulesd` waiting forever for a request the indexer does not answer, which stopped the vulnerability detector queue from draining and let it fill the disk without a log line. Every request now has a time limit, and the mappings migration runs as a reindex task that the connector polls and waits for after a restart. ([#42932](https://github.com/wazuh/wazuh/pull/42932))
 
 ### Agent
 
