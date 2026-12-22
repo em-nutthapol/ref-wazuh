@@ -86,6 +86,7 @@ class EXPORTED IndexerConnector final
     bool m_blockedIndex {false};
     bool m_deletedIndex {false};
     bool m_exclusiveTemplate {false};
+    long m_requestTimeoutMs {0};
 
     /**
      * @brief Intialize method used to load template data and initialize the index.
@@ -257,6 +258,29 @@ public:
     void validateMappings(const nlohmann::json& templateData,
                           const std::shared_ptr<ServerSelector>& selector,
                           const SecureCommunication& secureCommunication);
+
+    /**
+     * @brief Looks for the running reindexes of the backup index into the index, which a previous run may have left.
+     *
+     * @param selector Server selector.
+     * @param secureCommunication Secure communication.
+     * @return Ids of the running tasks.
+     */
+    std::vector<std::string> findReindexTask(const std::shared_ptr<ServerSelector>& selector,
+                                             const SecureCommunication& secureCommunication);
+
+    /**
+     * @brief Waits for a reindex task to complete, polling its status with bounded requests. Throws if the task does
+     * not copy every document or its status cannot be read.
+     *
+     * @param taskId Id of the task.
+     * @param selector Server selector.
+     * @param secureCommunication Secure communication.
+     * @return False when the task ended without a stored result.
+     */
+    bool waitForReindexTask(const std::string& taskId,
+                            const std::shared_ptr<ServerSelector>& selector,
+                            const SecureCommunication& secureCommunication);
 
     /**
      * @brief Rollback index changes in case of failure during reindexing.
