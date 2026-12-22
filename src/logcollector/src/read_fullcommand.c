@@ -62,9 +62,12 @@ void *read_fullcommand(logreader *lf, int *rc, int drop_it) {
                 continue;
             }
 
-            if (p[0] == '\n' && p[1] == '\n') {
+            /* Compare with the last kept char, not the next one: this also drops runs of empty lines (and \r\n\r\n) */
+            if (p[0] == '\n' && n > 0 && strfinal[n - 1] == '\n') {
                 p++;
+                continue;
             }
+
             strfinal[n] = *p;
             n++;
             p++;
